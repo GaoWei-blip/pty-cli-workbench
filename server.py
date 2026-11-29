@@ -78,7 +78,8 @@ RUNS_PATH = os.path.join(RUN_DIR, 'usage-runs.jsonl')  # 第十四轮 I：工作
 KEYS = {}  # ptyd 会话 key（＝启动代次）→ Runner；/clear 换 sid 不影响 key
 HOOKS_DIR = os.path.join(RUN_DIR, 'hooks')  # hook.py 发出事件前把最后一次事件写在这里：<代次>.json
 MARKS_PATH = os.path.join(RUN_DIR, f'marks-{PORT}.json')
-MARKS = {'done_at': {}, 'interrupted': {}}  # done_at：一轮结束的时间（未读）；interrupted：上次回复被非正常结束
+MARKS = {'done_at': {}, 'interrupted': {}, 'seen_at': {}}  # done_at：一轮结束的时间（未读）；interrupted：上次回复被非正常结束
+# seen_at（11-29）：看过的时间，原来只存在各浏览器 localStorage，换设备（手机远程）不同步；'*' 是基准（启用时之前结束的都算看过）
 SHUTTING = [False]
 
 
@@ -1026,7 +1027,8 @@ def projects_payload():
                                        'pinned': pinned.index(x['sid']) + 1 if x['sid'] in pinned else 0,
                                        'wt': x.get('wt') or WT_SESS.get(x['sid']),
                                        # 第十三轮 E：一轮结束时间（未读）、上次回复被中断（可继续）
-                                       'done_at': MARKS['done_at'].get(x['sid'], 0), 'resumable': x['sid'] in MARKS['interrupted']},
+                                       'done_at': MARKS['done_at'].get(x['sid'], 0), 'resumable': x['sid'] in MARKS['interrupted'],
+                                       'seen_at': seen_of(x['sid'])},  # 11-29：看过的时间（后台记，各设备同步）
                                       **runner_flags(x['sid']))
                                  for x in keep]})
     res.sort(key=lambda p: -p['mtime'])
@@ -1245,15 +1247,19 @@ def load_marks():
             d = json.load(f)
         MARKS['done_at'] = dict(d.get('done_at') or {})
         MARKS['interrupted'] = dict(d.get('interrupted') or {})
+        MARKS['seen_at'] = {k: float(v) for k, v in (d.get('seen_at') or {}).items() if isinstance(v, (int, float))}
     except Exception:
         pass
+    if '*' not in MARKS['seen_at']:
+        MARKS['seen_at']['*'] = time.time()  # 第一次启用：之前结束的都算看过（和界面原来的本地基准一致）
 
 
 def save_marks():
     try:
-        da = MARKS['done_at']
-        for k in sorted(da, key=da.get)[:-500]:
-            da.pop(k, None)
+        for key in ('done_at', 'seen_at'):
+            da = MARKS[key]
+            for k in sorted((k for k in da if k != '*'), key=da.get)[:-500]:
+                da.pop(k, None)
         tmp = MARKS_PATH + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(MARKS, f, ensure_ascii=False)
@@ -1273,6 +1279,35 @@ def mark_done(sid, t=None):
         MARKS['done_at'][sid] = t
         save_marks()
     BUS.emit({'type': 'marks', 'sid': sid, 'done_at': t})
+
+
+def mark_seen(sid, t=None):
+    """11-29：看过某个对话（界面打开、或正看着时这一轮结束）。只往后推；广播给所有打开的页面（电脑、手机远程）。"""
+    if not sid or sid == '*':
+        return False
+    t = min(float(t or time.time()), time.time() + 5)
+    with G:
+        if MARKS['seen_at'].get(sid, 0) >= t:
+            return False
+        MARKS['seen_at'][sid] = t
+        save_marks()
+    BUS.emit({'type': 'marks', 'sid': sid, 'seen_at': t})
+    return True
+
+
+def seen_of(sid):
+    return MARKS['seen_at'].get(sid) or MARKS['seen_at'].get('*', 0)
+
+
+def api_mark_seen(b):
+    """{sid, t?} 记一个；{marks: {sid: t}}（界面第一次同步时把本机 localStorage 里的已读记录一次传上来）。"""
+    marks = b.get('marks') if isinstance(b.get('marks'), dict) else {b.get('sid') or '': b.get('t')}
+    n = 0
+    for sid, t in list(marks.items())[:2000]:
+        sid = resolve_sid(str(sid or ''))
+        if re.fullmatch(r'[0-9a-fA-F-]{36}', sid or '') and (t is None or isinstance(t, (int, float))):
+            n += bool(mark_seen(sid, t))
+    return {'ok': True, 'n': n}
 
 
 def mark_interrupted(sid, why):
@@ -6009,7 +6044,8 @@ API.update({'persona': PS.api_persona, 'claude-md': PS.api_claude_md, 'cmd-list'
 API.update({'turn-changes': CK.api_turn_changes, 'turn-diff': CK.api_turn_diff, 'rewind-preview': CK.api_rewind_preview,
             'rewind-apply': CK.api_rewind_apply, 'rewind-undo': CK.api_rewind_undo,
             'context-detail': CX.api_context_detail, 'memory-files': CX.api_memory_files, 'file-save': CX.api_file_save,
-            'open-apps': CX.api_open_apps, 'open-with': CX.api_open_with, 'mark-unread': CX.api_mark_unread})
+            'open-apps': CX.api_open_apps, 'open-with': CX.api_open_with, 'mark-unread': CX.api_mark_unread,
+            'mark-seen': api_mark_seen})
 import webpick; webpick.setup(PORT, STATIC_DIR, log); API.update({'wp-pick': webpick.api_wp_pick})  # 第十五轮 G：网页预览点选元素（只转发本机回环地址，见 webpick.py）
 import remote as RM; RM.setup(globals())  # 第十六轮 R：Tailscale 远程访问（鉴权、配对、设备、开关、防休眠），见 remote.py
 import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigravity 对话（providers.py、prov_codex.py、prov_acp.py），接管这两家对话的接口，Claude 不变

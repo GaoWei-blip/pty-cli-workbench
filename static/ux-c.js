@@ -248,7 +248,14 @@ const away = () => document.hidden || !document.hasFocus();
 const doneOf = sid => { const s = C.findSession(sid); return Math.max(doneAt[sid] || 0, (s && s.done_at) || 0); };
 // 11-25 用户要求：委派出来的子对话（左栏数据带 cwbParent）跑完不标未读，结果由父对话收；普通对话照旧有圆点
 const isKid = sid => { const s = C.findSession(sid); return !!(s && s.cwbParent); };
-const isUnread = sid => { if (isKid(sid)) return false; const d = doneOf(sid); return d > 0 && d > (seenAt[sid] != null ? seenAt[sid] : seenAt['*']); };
+/* 11-29：看过的时间也记在后台（左栏数据带 seen_at，含后台基准），换设备（手机远程）同步；本机 localStorage 仍作缓存。
+   取两者较晚的；后台有数据时用后台的基准，不用本机基准（新设备第一次打开也能看到电脑上没看的） */
+const seenOf = sid => {
+  const s = C.findSession(sid), srv = s && typeof s.seen_at === 'number' ? s.seen_at : null;
+  const loc = seenAt[sid] != null ? seenAt[sid] : (srv == null ? seenAt['*'] : 0);
+  return Math.max(loc || 0, srv || 0);
+};
+const isUnread = sid => { if (isKid(sid)) return false; const d = doneOf(sid); return d > 0 && d > seenOf(sid); };
 const unreadShown = sid => isUnread(sid) && !(sid === S.cur && !away());
 function unreadCount() {
   let n = 0;
@@ -257,7 +264,20 @@ function unreadCount() {
 }
 let lastBadge = -1;
 function badge() { const n = unreadCount(); if (n !== lastBadge) { lastBadge = n; if (C.showModal) C.showModal(); } }  // 角标由 app.js 的 showModal 发出（授权数 + 未读数）
-function markSeen(sid) { if (sid && isUnread(sid)) { seenAt[sid] = Math.max(Date.now() / 1000, doneOf(sid)); saveSeen(); decorate(); } }
+function markSeen(sid) {
+  if (!sid || !isUnread(sid)) return;
+  const t = Math.max(Date.now() / 1000, doneOf(sid));
+  seenAt[sid] = t; saveSeen();
+  const s = C.findSession(sid); if (s) s.seen_at = Math.max(s.seen_at || 0, t);
+  api('mark-seen', {sid, t}).catch(() => {});  // 11-29：同步到后台，其他设备（手机远程）也算看过
+  decorate();
+}
+/* 11-29：第一次启用后台同步时，把本机已有的已读记录传上去一次（之后以后台为准） */
+if (!ls.get('seenSynced', false)) {
+  const marks = {};
+  for (const [k, v] of Object.entries(seenAt)) if (k !== '*' && typeof v === 'number') marks[k] = v;
+  (Object.keys(marks).length ? api('mark-seen', {marks}) : Promise.resolve()).then(() => ls.set('seenSynced', true)).catch(() => {});
+}
 const pad = n => String(n).padStart(2, '0');
 const fmtEl = sec => { const s = Math.max(0, Math.floor(sec)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`; };
 const startOf = sid => since[sid] || seen[sid] || 0;
@@ -302,6 +322,10 @@ chain('onEvent', ev => {
     return;
   }
   if (ev.type === 'marks' && ev.sid && 'done_at' in ev) { noteDone(ev.sid, ev.done_at || 0); Promise.resolve().then(decorate); return; }  // 第十三轮 E
+  if (ev.type === 'marks' && ev.sid && 'seen_at' in ev) {  // 11-29：别的设备（或别的窗口）看过了
+    const s = C.findSession(ev.sid); if (s) s.seen_at = Math.max(s.seen_at || 0, ev.seen_at || 0);
+    Promise.resolve().then(decorate); return;
+  }
   if (ev.type !== 'runner' || !ev.sid) return;
   const st = ev.state || {}, sid = ev.sid, busy = !!(st.alive && st.busy);
   /* 这个钩子在 setSideFlags 之前跑：S.busyMap 里还是上一次的状态 */

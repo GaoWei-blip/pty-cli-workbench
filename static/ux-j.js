@@ -578,7 +578,7 @@ function costKpi(d, n, range) {
   }
   if (k.cost == null) return kpi('费用', '—', `${PNAME[U.prov]} 没有报告费用`);
   const pr = k.pricedRequests != null ? +k.pricedRequests : n;  // 只有部分请求报了费用时不摊“每次”，直接写几次报了费用
-  return kpi('费用', usdK(k.cost), range !== 'today' ? '今天 ' + (t.cost == null ? '—' : fmtUsd(t.cost))
+  return kpi(U.prov === 'codex' ? '估算费用' : '费用', usdK(k.cost), range !== 'today' ? '今天 ' + (t.cost == null ? '—' : fmtUsd(t.cost))
     : pr >= (k.requests || 0) ? '每次 ' + fmtUsd(k.cost / n) : `${fmtInt(pr)} 次报了费用`, fmtUsd(k.cost));
 }
 /* 柱状图按模型堆叠：本范围用量前 4 的模型各一色（c1～c4），其余合并为“其他”（c0）；模型 Top 4 的占比条用同一套颜色 */

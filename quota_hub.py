@@ -436,14 +436,14 @@ def balance_enabled():
         return False
 
 
-def codex_custom_provider():
+def codex_custom_provider(codex_home=None):
     """读 Codex 配置：自定义 provider（不是 openai）且是 https 时返回 (base_url, 令牌)，否则 None。
     令牌：experimental_bearer_token，或 env_key 指的环境变量（取登录 shell 的环境）。令牌不写日志、不返回给界面。"""
     try:
         import tomllib
     except ImportError:
         return None
-    ch = os.environ.get('CODEX_HOME') or os.path.join(home(), '.codex')
+    ch = codex_home or os.environ.get('CODEX_HOME') or os.path.join(home(), '.codex')  # 用量统计传它自己扫的目录
     try:
         with open(os.path.join(ch, 'config.toml'), 'rb') as f:
             cfg = tomllib.load(f)
@@ -515,6 +515,8 @@ def refresh_codex_balance():
             b = parse_balance(json.loads(r.read(200_000).decode('utf-8', 'replace')))
         if b:
             out.update(b)
+            log_balance(out)
+            out['spent'] = balance_spent(host, out.get('unit'))
         else:
             out['error'] = '返回里没有余额字段'
     except Exception as e:
@@ -524,6 +526,76 @@ def refresh_codex_balance():
         log('Codex 余额：查询失败', host, out['error'])
     _codex_bal.clear()
     _codex_bal.update(out)
+
+
+# 11-29：按余额变化算实际扣费——每次查到余额记一行，相邻两次下降的部分算花掉的，上升当充值（不算）。只能从开始记录起算。
+BAL_KEEP_DAYS = 40
+
+
+def balance_log_path():
+    return os.path.join(data_dir(), 'codex-balance.jsonl')
+
+
+def log_balance(rec):
+    """rec：{'ts', 'host', 'remaining', 'unit'}；换了服务或单位时，前后不连续，按段分开算（spent_since 里比较 host、unit）。"""
+    p = balance_log_path()
+    line = json.dumps({'ts': rec['ts'], 'host': rec.get('host'), 'remaining': rec['remaining'], 'unit': rec.get('unit')}) + '\n'
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        cut = now_ms() - BAL_KEEP_DAYS * 86400_000
+        rows = read_balance_log()
+        if rows and rows[0]['ts'] < cut:  # 有过期的才重写，平时只追加
+            keep = [r for r in rows if r['ts'] >= cut]
+            tmp = p + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.writelines(json.dumps(r) + '\n' for r in keep)
+                f.write(line)
+            os.replace(tmp, p)
+        else:
+            with open(p, 'a', encoding='utf-8') as f:
+                f.write(line)
+    except Exception as e:
+        log('Codex 余额：记录失败', repr(e))
+
+
+def read_balance_log():
+    out = []
+    try:
+        with open(balance_log_path(), encoding='utf-8') as f:
+            for ln in f:
+                try:
+                    r = json.loads(ln)
+                    if isinstance(r.get('ts'), (int, float)) and isinstance(r.get('remaining'), (int, float)):
+                        out.append(r)
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    out.sort(key=lambda r: r['ts'])
+    return out
+
+
+def spent_since(rows, since_ms, host, unit):
+    """since_ms 之后（含跨过 since_ms 的那一段）同一服务、同一单位的余额下降之和；上升（充值）不算。"""
+    rows = [r for r in rows if r.get('host') == host and (r.get('unit') or 'USD') == (unit or 'USD')]
+    total, prev = 0.0, None
+    for r in rows:
+        if prev is not None and r['ts'] > since_ms:
+            d = prev['remaining'] - r['remaining']
+            if d > 0:
+                total += d
+        prev = r
+    return round(total, 4)
+
+
+def balance_spent(host, unit):
+    rows = read_balance_log()
+    mine = [r for r in rows if r.get('host') == host and (r.get('unit') or 'USD') == (unit or 'USD')]
+    if len(mine) < 2:
+        return {'since': mine[0]['ts'] if mine else None}
+    now = now_ms()
+    return {'since': mine[0]['ts'], 'day': spent_since(rows, now - 86400_000, host, unit),
+            'week': spent_since(rows, now - 7 * 86400_000, host, unit)}
 
 
 def codex_balance_out():

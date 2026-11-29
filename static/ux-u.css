@@ -248,3 +248,6 @@
 .uu-bal.off .link{margin-left:0}
 .uu-bal.err .l{color:var(--red,#c4453c)}
 .uu-bal-x{padding:0 5px;border-radius:4px;font-size:11px;color:var(--red,#c4453c);background:color-mix(in srgb,var(--red,#c4453c) 12%,transparent)}
+.uu-bal-sp{margin:2px 0 4px;font-size:12px;color:var(--fg2);line-height:1.6}
+.uu-bal-sp b{font-weight:600;color:var(--strong,var(--fg));font-variant-numeric:tabular-nums}
+.uu-bal-sp .m{display:block;color:var(--dim);font-size:11px}

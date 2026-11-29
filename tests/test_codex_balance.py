@@ -36,6 +36,8 @@ class Resp(io.BytesIO):
 
 
 def main():
+    blog = os.path.join(tempfile.mkdtemp(), 'codex-balance.jsonl')
+    QH.balance_log_path = lambda: blog  # 余额记录只写临时目录
     prefs = {'codexBalance': False}
     logs = []
     QH.NS.update({'load_prefs': lambda: dict(prefs), 'log': lambda *a: logs.append(' '.join(map(str, a))), 'LOGIN_ENV': {'MY_KEY': 'env-tok'}})
@@ -84,6 +86,22 @@ def main():
         check(QH.codex_balance_out() is None, '关掉后不再返回余额')
     finally:
         urllib.request.urlopen = orig
+    # 实际扣费：相邻两次下降之和，上升（充值）不算；换服务、换单位分开算
+    now = QH.now_ms()
+    H = 'r.example.com'
+    rows = [{'ts': now - 8 * 86400_000, 'host': H, 'remaining': 100.0, 'unit': 'USD'},
+            {'ts': now - 3 * 86400_000, 'host': H, 'remaining': 90.0, 'unit': 'USD'},    # 7 天内：花 10
+            {'ts': now - 2 * 86400_000, 'host': H, 'remaining': 140.0, 'unit': 'USD'},   # 充值 50，不算
+            {'ts': now - 3600_000, 'host': H, 'remaining': 135.5, 'unit': 'USD'},        # 24 小时内：花 4.5
+            {'ts': now - 1800_000, 'host': 'other', 'remaining': 1.0, 'unit': 'USD'},    # 别的服务，不算
+            {'ts': now - 600_000, 'host': H, 'remaining': 99, 'unit': 'CNY'}]            # 换单位，不算
+    check(QH.spent_since(rows, now - 86400_000, H, 'USD') == 4.5, '近 24 小时：只算这段时间里的下降')
+    check(QH.spent_since(rows, now - 7 * 86400_000, H, 'USD') == 14.5, '近 7 天：下降之和，充值不算，别的服务和单位不算')
+    with open(blog, 'w', encoding='utf-8') as f:
+        f.writelines(json.dumps(r) + '\n' for r in rows)
+    sp = QH.balance_spent(H, 'USD')
+    check(sp['since'] == rows[0]['ts'] and sp['day'] == 4.5 and sp['week'] == 14.5, 'balance_spent：起始时间、24 小时、7 天')
+    check(QH.balance_spent('new.example.com', 'USD') == {'since': None}, '没有记录：只有 since')
     print('全部通过' if not FAIL else f'失败 {len(FAIL)} 项：' + '；'.join(FAIL))
 
 

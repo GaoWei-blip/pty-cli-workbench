@@ -264,8 +264,14 @@ function balHtml(p) {
   const b = p.balance, host = p.thirdParty || (b && b.host) || '';
   if (b) {
     if (b.error) return `<div class="uu-bal err"><span class="l">余额查询失败</span><span class="m">${esc(host)} · ${esc(b.error)}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>`;
+    // 11-29：按余额变化算的实际扣费（只能从开始记录起算）
+    const sp = b.spent || {}, md = t => { const d = new Date(t); return `${d.getMonth() + 1}-${d.getDate()}`; };
+    const spent = sp.week != null
+      ? `<div class="uu-bal-sp">实际扣费：近 24 小时 <b>${esc(money(sp.day, b.unit))}</b> · 近 7 天 <b>${esc(money(sp.week, b.unit))}</b>` +
+        `<span class="m">按余额变化算，${esc(md(sp.since))} 起有记录；充值不计入</span></div>`
+      : '<div class="uu-bal-sp"><span class="m">实际扣费：从现在开始记录余额，过一阵子才有数字</span></div>';
     return `<div class="uu-bal"><span class="l">余额</span><b>${esc(money(b.remaining, b.unit))}</b>${b.active ? '' : '<span class="uu-bal-x">账户未启用</span>'}` +
-      `<span class="m">${esc(host)}${b.ts ? ' · 更新于 ' + hm(b.ts) : ''}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>`;
+      `<span class="m">${esc(host)}${b.ts ? ' · 更新于 ' + hm(b.ts) : ''}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>` + spent;
   }
   if (p.thirdParty && p.unavailable && p.unavailable.reason === 'unsupported')
     return `<div class="uu-bal off"><button type="button" class="link" data-qa="bal-on">查询余额</button>` +
@@ -789,7 +795,9 @@ function pkCard(p) {
   }
   const tiles = [kpiTile('请求', fmtInt(k.requests), k.turns != null ? `${fmtInt(k.turns)} 轮` : ''),
     kpiTile('Token', esc(formatTokens(k.tokens)), `输出 ${esc(formatTokens(k.output))}`, fmtInt(k.tokens))];
-  if (id === 'codex') {
+  if (id === 'codex' && k.cost != null && isFinite(k.cost)) {  // 11-29：按量付费（第三方服务）时按官方价估算
+    tiles.push(kpiTile('估算费用', esc(usdK(k.cost)), '按官方价', fmtUsd(k.cost)));
+  } else if (id === 'codex') {
     if (k.weekQuota != null && isFinite(k.weekQuota)) tiles.push(kpiTile('占周额度', `约 ${(+k.weekQuota < 10 ? (+k.weekQuota).toFixed(1).replace(/\.0$/, '') : Math.round(+k.weekQuota))}%`, ''));
   } else if (k.cost != null && (id !== 'agy' || isFinite(k.cost))) {
     tiles.push(kpiTile(id === 'claude' ? '估算费用' : '费用', esc(usdK(k.cost)), k.costSource === 'providerReported' ? '' : 'API 估算', fmtUsd(k.cost)));
@@ -873,7 +881,9 @@ function drawUsage(d) {
   bindRank(box, d);
 }
 const usdTick = n => (n >= 1000 ? '$' + formatTokens(n) : n >= 10 ? '$' + Math.round(n) : '$' + trimNum(n));
-const NOCOST = '按订阅计费，不折算成钱';
+const NOCOST0 = '按订阅计费，不折算成钱';
+// 11-29：Codex 用第三方服务（按量付费）时会按官方价估算；那时还显示“—”的是价格表里没有的模型
+const NOCOST_ = () => (QS.map.codex && QS.map.codex.thirdParty ? '这个模型不在价格表里' : NOCOST0);
 function modelTable(rows, ps, metric, mlab) {
   const m = new Map();
   for (const r of rows) {
@@ -893,7 +903,7 @@ function modelTable(rows, ps, metric, mlab) {
       const sh = metric === 'tokens' ? (totT ? x.tokens / totT : null) : x.priced && totC ? x.cost / totC : null;
       const bar = v(x) > 0 && peak > 0 ? `<div class="uu-mb"><i style="width:max(0.5rem, ${(v(x) / peak * 100).toFixed(2)}%);background:${pcolor(x.provider)}"></i></div>` : '';
       return `<tr data-p="${esc(x.provider)}"><td class="l c-i">${i + 1}</td><td class="l"><span class="uu-mn" title="${esc(x.model)}"><i class="uu-dot" style="background:${pcolor(x.provider)}"${isWb(x.provider) ? ` data-uutip="${esc(plabel(x.provider))} · ${WB}"` : ''}></i>${esc(mlab(x.provider, x.model))}</span>${bar}</td>` +
-        `<td>${x.priced ? esc(fmtUsd(x.cost)) : `<span class="uu-na" tabindex="0" data-uutip="${esc(x.provider === 'codex' ? NOCOST : '未定价')}">${x.provider === 'codex' ? '—' : '未定价'}</span>`}</td>` +
+        `<td>${x.priced ? esc(fmtUsd(x.cost)) : `<span class="uu-na" tabindex="0" data-uutip="${esc(x.provider === 'codex' ? NOCOST_() : '未定价')}">${x.provider === 'codex' ? '—' : '未定价'}</span>`}</td>` +
         `<td class="o1">${sh == null ? '' : esc(formatPercent(sh))}</td><td>${esc(formatTokens(x.tokens))}</td></tr>`;
     }).join('') + '</tbody></table>';
 }
@@ -931,7 +941,7 @@ function rankHtml(d) {
       const nm = r.sid ? `<button type="button" class="sj-link" data-sid="${esc(r.sid)}" title="${esc(title)}">${esc(title)}</button>` : `<span class="uu-tt" title="${esc(title)}">${esc(title)}</span>`;
       return `<div class="sr" data-p="${esc(pv)}"><span class="uu-rt"><i class="uu-dot" style="background:${pcolor(pv)}"${isWb(pv) ? ` data-uutip="${esc(plabel(pv))} · ${WB}"` : ''}></i>${nm}${r.children ? `<span class="sj-tag">含 ${fmtInt(r.children)} 个子任务</span>` : ''}</span>` +
         `<span class="n">${fmtInt(r.requests)} 次</span><span class="n">${esc(formatTokens(r.tokens))}</span>` +
-        `<span class="n c">${r.cost == null ? `<span class="uu-na" tabindex="0" data-uutip="${esc(pv === 'codex' ? NOCOST : '未定价')}">—</span>` : esc(fmtUsd(r.cost))}</span></div>`;
+        `<span class="n c">${r.cost == null ? `<span class="uu-na" tabindex="0" data-uutip="${esc(pv === 'codex' ? NOCOST_() : '未定价')}">—</span>` : esc(fmtUsd(r.cost))}</span></div>`;
     }).join('') : '<div class="uu-empty sm">此时间范围内没有活动。</div>') + '</div>';
 }
 function bindRank(box, d) {

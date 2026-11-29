@@ -701,6 +701,10 @@ def merge_usage_copies(held, copy):
     r[R_COST] = cost
     if r[R_MS] is None:
         r[R_MS] = copy[R_MS]
+    if len(r) > A_SAVED and r[A_LIST] is not None:  # 11-29：带了定价的（Codex 按量付费）按合并后的 token 重算
+        cc = codex_cost(r)
+        if cc:
+            r[A_LIST], r[A_SAVED] = cc
     return r
 
 
@@ -1403,6 +1407,57 @@ class ConvReader:
 # 汇总用的记录：用量记录（R_*）后面再加 [定价费用或 None, 缓存省下的钱]
 A_LIST, A_SAVED = 12, 13
 
+# ---------------------------------------------------------------- 11-29：Codex 按量付费时的官方价估算
+# 只在 Codex 用第三方服务（自定义 model_provider，按 token 计费）时用；ChatGPT 订阅登录仍不算钱（订阅计费，折算成钱会误导）。
+# 每百万 token 的美元价：(输入, 输出, 缓存读)。输出 token 已含思考 token（total = input + output），不另算。
+# 模型名带思考档位后缀（-low / -high 等）时去掉后缀再查；查不到的模型记为未定价。价格随官方调整需手动更新这张表。
+CODEX_PRICES = {
+    'gpt-6-astra': (10, 50, 1), 'gpt-6.2-astra': (8, 40, 0.40),
+    'gpt-6-sol': (2, 10, 0.20), 'gpt-6.1-sol': (2, 10, 0.10), 'gpt-6.2-sol': (2, 10, 0.10),
+    'gpt-6.1-terra': (1, 5, 0.05), 'gpt-6-luna': (0.10, 0.50, 0.01),
+    'gpt-5.6': (4, 20, 0.40), 'gpt-5.6-sol': (4, 20, 0.40), 'gpt-5.6-terra': (2, 12, 0.20), 'gpt-5.6-luna': (0.20, 1.20, 0.02),
+    'gpt-5.6-cyber': (12.50, 75, 1.25), 'gpt-5.5': (5, 30, 0.50), 'gpt-5.5-pro': (30, 180, 0),
+    'gpt-5.4': (2.50, 15, 0.25), 'gpt-5.4-mini': (0.75, 4.50, 0.075), 'gpt-5.4-nano': (0.20, 1.25, 0.02), 'gpt-5.4-pro': (30, 180, 0),
+    'gpt-5.3-codex': (1.75, 14, 0.175), 'gpt-5.3-codex-spark': (1.75, 14, 0.175),
+    'gpt-5.2': (1.75, 14, 0.175), 'gpt-5.2-codex': (1.75, 14, 0.175), 'gpt-5.2-pro': (21, 168, 0),
+    'gpt-5.1': (1.25, 10, 0.125), 'gpt-5.1-codex': (1.25, 10, 0.125), 'gpt-5.1-codex-mini': (1.25, 10, 0.125),
+    'gpt-5.1-codex-max': (1.25, 10, 0.125), 'gpt-5': (1.25, 10, 0.125), 'gpt-5-codex': (1.25, 10, 0.125),
+    'gpt-5-codex-mini': (1.25, 10, 0.125), 'gpt-5-mini': (0.25, 2, 0.025), 'gpt-5-nano': (0.05, 0.40, 0.005),
+    'gpt-4.1': (2, 8, 0.50), 'gpt-4.1-mini': (0.40, 1.60, 0.10), 'gpt-4.1-nano': (0.10, 0.40, 0.025),
+    'gpt-4o': (2.50, 10, 1.25), 'gpt-4o-mini': (0.15, 0.60, 0.075),
+}
+EFFORT_SUFFIX = ('-minimal', '-low', '-medium', '-high', '-xhigh')
+
+
+def codex_price(model):
+    m = str(model or '').strip().lower()
+    if m in CODEX_PRICES:
+        return CODEX_PRICES[m]
+    for suf in EFFORT_SUFFIX:
+        if m.endswith(suf) and m[:-len(suf)] in CODEX_PRICES:
+            return CODEX_PRICES[m[:-len(suf)]]
+    return None
+
+
+def codex_cost(rec):
+    """一条 Codex 用量记录的 (费用, 缓存省下的钱)，美元；没有价格返回 None。缓存写（Codex 一般为 0）按输入价算。"""
+    pr = codex_price(rec[R_MODEL])
+    if not pr:
+        return None
+    i, o, cr = pr
+    cost = (rec[R_U] * i + rec[R_CW] * i + rec[R_C] * cr + rec[R_O] * o) / 1e6
+    return cost, rec[R_C] * (i - cr) / 1e6
+
+
+def codex_metered(codex_home=None):
+    """Codex 现在是不是按量付费（用第三方服务）：和额度卡同一判断（quota_hub.codex_custom_provider）。
+    codex_home 传用量统计正在扫的那个目录（测试换了 HOME、CODEX_HOME 时不能去读真实配置）。"""
+    try:
+        import quota_hub as QH
+        return QH.codex_custom_provider(codex_home) is not None
+    except Exception:
+        return False
+
 
 class Aggregator:
     """T3 UsageAggregator：有去重键的记录先合并所有副本（第一份决定落在哪个桶），finish() 时再计入；按天或按小时（本机时区）分桶。
@@ -1936,8 +1991,10 @@ class Hub:
         if 'codex' in want:
             scanning['codex'], progress['codex'] = self.scanning['codex'], dict(self.codex.progress)
             recs, cturns, rl = self._codex_records(start, end, now)
+            metered = codex_metered(self.codex_home())  # 11-29：按量付费时按官方价估算（记录是缓存里的列表，复制一份再加费用列）
             for r in recs:
-                agg.add('codex', r)
+                cc = codex_cost(r) if metered else None
+                agg.add('codex', list(r) + [cc[0], cc[1]] if cc else r)
             wb_turns = {}
             for c in convs:
                 if c['prov'] == 'codex':
@@ -2049,7 +2106,8 @@ class Hub:
             else:
                 den = u + c        # agy：cache_read ÷ (input + cache_read)
             hit = round(c / den, 4) if den else None
-            saved = round(sum(r[A_SAVED] for r, s in rows if s == 'modelPriced' and len(r) > A_SAVED and r[A_SAVED]), 4) if p == 'claude' else None
+            saved = round(sum(r[A_SAVED] for r, s in rows if s == 'modelPriced' and len(r) > A_SAVED and r[A_SAVED]), 4) \
+                if p == 'claude' or (p == 'codex' and cost is not None) else None
             sids = {r[R_SID] for r, _ in rows if r[R_SID]}
             if p == 'agy':
                 nturns = sum(1 for sid, ts in ((s, t) for s, lst in agy_inputs.items() for t in lst) if start <= ts < end)

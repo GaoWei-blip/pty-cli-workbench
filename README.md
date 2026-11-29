@@ -208,6 +208,9 @@ sequenceDiagram
 - **对话内查找（`⌘F`）**：采用浏览器原生 CSS Custom Highlight API 高亮（不修改 DOM、不卡顿），支持自动展开折叠过程与自动往前分页搜索更早记录。
 - **回复可点文件 & 表格增强**：回复里的完整路径与行内裸文件名自动识别可点击（点击右栏预览、`⌘` 点击在访达显示、`⌥` 点击用默认程序打开、支持右键菜单）；Markdown 表格悬停一键 **复制为 Markdown / 复制为 CSV**；输入框粘贴 Excel / 网页表格自动转成 Markdown 表格。
 - **排队插话 & 模型待生效**：回复进行中直接输入即可排队（下一工具结束自动插入当前回复），支持撤回或 `⌘Enter` 立即插队发送；回复中切换模型或思考强度自动标为「待生效（`当前 → 已选`）」，可等本轮结束后无缝重启切换，也可一键「立即切换」。
+- **跨项目「待处理」与提示条**：侧栏顶部的「待处理」卡片跨所有项目列出**等你确认**（对话框或挂起的授权）和**跑完未读**的对话，进行中的只计数；有内容时是强调色卡片并吸顶，空时是一行中性卡片，状态切换时侧栏不跳。正在看某个对话、而别的对话在等你时，顶栏下出现「另外 N 个对话在等你：… 去处理 →」，点一下跳过去。
+- **两层项目树与降噪**：项目里只保留「项目 → 对话」两层（「更早」是可折叠的分隔标签，展开的对话再缩进一级），项目行右侧显示待处理数、进行中数和对话总数（收起时也能看到）；颜色只留给「需要你」（强调色）和「正在跑」（橙色），空闲进程、提供方标签、文件夹图标一律中性灰。
+- **已读状态多设备同步**：「看过的时间」存在后台（`.run/marks-<端口>.json`），电脑上看过的对话在手机远程页面上也不再标未读，反之亦然。
 - **多端导出 & 柔和提示音**：支持一键导出完整过程为 Markdown 或图片内嵌的单文件 HTML；非当前对话完成或出错时通过 WebAudio 合成柔和提示音（可在菜单开关）；归档、删除单个/批量对话及已归档项目均支持 **10 秒内一键撤销**。
 
 ### 3. 代码审阅、按轮回退与自由分叉
@@ -238,10 +241,12 @@ sequenceDiagram
 一屏掌握 **Claude / Codex / Antigravity** 三家消耗与性能，左下角账号栏常驻最紧额度进度条：
 
 - **三家额度监控与节奏预警**：
-  - **Claude**：读取状态行写入的 `~/.claude/.crs-quota.json`（5 小时 / 周窗口）；
-  - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`；
+  - **Claude**：读取状态行写入的 `~/.claude/.crs-quota.json`（5 小时 / 周窗口）；走 CRS 一类中转、而中转方的状态行脚本不认你的新格式 Key 时，可以在 Claude 额度卡上打开「由工作台查询额度」，工作台按脚本同样的两步接口查询并写同一个文件（默认关闭，见「安全与隐私设计」）；
+  - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`（ChatGPT 订阅登录）；用第三方服务（自定义 `model_provider`、按量付费）时没有这类窗口，可以在 Codex 额度卡上打开「查询余额」，读取服务的 `/v1/usage`：显示余额，套餐有上限的周期（每天 / 每周 / 每月）作为额度窗口，并显示服务统计的今天 / 本周 / 本月实际花费（默认关闭）；
   - **Antigravity**：通过 `agy -p "/quota" --output-format json` 读取多组窗口；
   - 计算匀速参考刻度与消耗节奏（超前 ≥5% 标偏快、滞后 ≥5% 标偏慢），任一窗口已用 ≥80% 或节奏偏快且剩余 <30% 时主动发送系统预警。
+- **新对话首页**：选 Claude / Codex / Antigravity 的按钮上显示各家最紧窗口的剩余百分比（或中转余额），下方一行列出选中那家最紧的两个窗口和重置倒计时。
+- **费用估算**：Claude 按内置官方价表估算；Codex 在按量付费（第三方服务）时也按内置价表（`usage_p.py` 的 `CODEX_PRICES`，官方调价需手动更新）估算，ChatGPT 订阅登录时不折算成钱。Claude 用量可选「全部客户端 / 只看工作台」（默认全部，含终端和 VS Code 里跑的对话）。
 - **用量与缓存统计**：支持按 **今天 / 7 天 / 30 天** 与按提供方筛选，展示总 Token、各家占比条、按小时/天趋势曲线、模型明细、对话排行（支持勾选「子任务算到父对话头上」）及精确缓存命中率。
 - **真实输出速度面板**：按提供方与模型统计输出速度（tokens/s）、首字延迟（TTFT）、每轮用时（中位数 & P90），并附最近 20 轮实测明细。
 
@@ -249,7 +254,7 @@ sequenceDiagram
 
 ## 五、Claude 反向操控工作台（`bin/cwb.py` + 内置技能）
 
-随仓库附带命令行工具 [`bin/cwb.py`](./bin/cwb.py)（纯标准库）及可选技能 [`skills/claude-workbench-ui/SKILL.md`](./skills/claude-workbench-ui/SKILL.md)。安装后，对话里的 Claude 可以在需要时主动操作工作台界面：
+工作台启动对话时会设 `CWB_DIR`（仓库目录），技能用 `"$CWB_DIR/bin/cwb.py"` 调用脚本，仓库放在哪个目录、叫什么名字都能用（`install.sh` 安装技能时还会写入仓库路径作为后备）。随仓库附带命令行工具 [`bin/cwb.py`](./bin/cwb.py)（纯标准库）及可选技能 [`skills/claude-workbench-ui/SKILL.md`](./skills/claude-workbench-ui/SKILL.md)。安装后，对话里的 Claude 可以在需要时主动操作工作台界面：
 
 ```bash
 # 让工作台右栏直接打开指定文件并高亮跳到第 N 行
@@ -330,11 +335,14 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 # 仅启动后台服务（不拉起窗口）
 ./start.sh --server
 
-# 停止后台服务与所有工作台托管的 PTY 进程
-./stop.sh
+# 改了 Python 后端后让它生效：只重启后台服务，Claude 对话不受影响（PTY 由 ptyd.py 保持在线）；
+# 有 Codex / Antigravity 对话正在回复时会等它们空闲。只改了 static/ 下的前端文件不用重启，在工作台里按 ⌘R 刷新
+./restart.sh
+# 改了 ptyd.py：等所有对话都空闲再重启
+./restart.sh --idle
 
-# 修改后端/前端后不停 Claude 对话热重启服务（由 ptyd.py 保持 PTY 在线）
-.venv/bin/python -I restart_when_idle.py --server-now
+# 停止后台服务并结束所有对话（会先确认；非终端环境必须加 -y 才执行）
+./stop.sh
 
 # 单独重新编译 macOS 原生 App
 ./native/build.sh ~/Applications/"Claude 工作台.app"
@@ -352,6 +360,10 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 .venv/bin/python -I tests/test_r16_P.py
 .venv/bin/python -I tests/test_prov_agents.py
 .venv/bin/python -I tests/test_agy_relogin.py
+.venv/bin/python -I tests/test_seen_sync.py       # 已读状态存后台
+.venv/bin/python -I tests/test_codex_balance.py   # Codex 第三方服务余额、套餐窗口、实际花费
+.venv/bin/python -I tests/test_codex_price.py     # Codex 按量付费的费用估算
+.venv/bin/python -I tests/test_claude_relay.py    # Claude 中转额度查询（假接口，不联网）
 ```
 
 ---
@@ -384,6 +396,7 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 - **只绑定本机环回接口**：后台服务默认只监听 `127.0.0.1:47821`，所有 API 均需随机令牌鉴权（令牌仅存于本地 `.run/`）。
 - **零遥测、零云端中转**：项目不收集任何埋点数据，不中转你的代码、对话或凭证；所有模型请求 100% 由你本机的官方 CLI 直连发出。
 - **不污染全局 CLI 配置**：Hooks、输出风格、快速模式、状态行与协作 MCP 均按会话通过 `--settings` / `--mcp-config` 临时注入，不修改 `~/.claude/settings.json`、`~/.codex/config.toml` 等全局配置。
+- **两个读取令牌的可选开关（默认关闭）**：「Codex 查询余额」读 `~/.codex/config.toml` 里的令牌请求该服务的 `/v1/usage`；「Claude 由工作台查询额度」读 `~/.claude/settings.json` 里的 Key 向中转方的查询接口请求。这是「不抽取凭证」的例外，所以默认关闭、在额度卡上写明会读什么、发往哪里，并且：只发往配置里的那个服务（Claude 还要求查询地址与 `ANTHROPIC_BASE_URL` 同域名、Key 以 `cr_` 开头），始终校验 HTTPS 证书，令牌不写日志、不返回给界面；Claude 中转方会对 24 小时内多次「查不到的 Key」自动封 IP，服务端明确回复 Key 不可用后 24 小时内不再查询。
 - **运行数据与源码彻底分离**：`.run/`、`data/`、`config.json`、`.venv/` 均在 `.gitignore` 中排除。
 
 ---

@@ -47,3 +47,10 @@ body.pv-on .k-uact [data-a=rw],body.pv-on .k-end,body.pv-on #feed .fk,body.pv-on
 body.pv-on #notice{display:none!important}
 
 @media (max-width:640px){.pv-seg button{padding:4px 10px}}
+
+/* 11-29：首页提供方按钮上的剩余额度、选中那家的详情（ux-v.js renderQuota） */
+.pv-seg .pv-q{margin-left:2px;padding:0 5px;border-radius:5px;font-size:11px;line-height:16px;color:var(--dim);background:color-mix(in srgb,var(--fg) 6%,transparent);font-variant-numeric:tabular-nums}
+.pv-seg button.on .pv-q{color:var(--muted)}
+.pv-seg .pv-q.low{color:var(--red,#c4453c);background:color-mix(in srgb,var(--red,#c4453c) 12%,transparent)}
+.pv-quota{display:none;margin:-10px 0 14px;font-size:12px;color:var(--dim);text-align:center;font-variant-numeric:tabular-nums}
+body.h-home .pv-quota:not([hidden]){display:block}

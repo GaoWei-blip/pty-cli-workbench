@@ -62,6 +62,8 @@ const seg = mk('div', 'pv-seg');
 seg.id = 'pvSeg'; seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', '用哪个模型服务');
 const hint = mk('div', 'pv-hint');
 hint.id = 'pvHint';
+const qline = mk('div', 'pv-quota');  // 11-29：选中那家的额度详情（含重置倒计时）
+qline.id = 'pvQuota';
 const heroIcon = $('#hProviderIcon');
 const HOME_ICONS = {
   claude: heroIcon.innerHTML,
@@ -70,7 +72,7 @@ const HOME_ICONS = {
 };
 {
   const hero = $('#hHero');
-  if (hero) hero.append(seg, hint);
+  if (hero) hero.append(seg, qline, hint);
 }
 const SEG_ICONS = {
   claude: '<svg class="pv-si" viewBox="0 0 16 16" aria-hidden="true"><g transform="translate(8 8)" stroke="var(--run)" stroke-width="1.65" stroke-linecap="round"><line x1="0" y1="-5.2" x2="0" y2="5.2"/><line x1="-5.2" y1="0" x2="5.2" y2="0"/><line x1="-3.7" y1="-3.7" x2="3.7" y2="3.7"/><line x1="3.7" y1="-3.7" x2="-3.7" y2="3.7"/></g></svg>',
@@ -85,11 +87,70 @@ function renderSeg() {
     heroIcon.innerHTML = HOME_ICONS[p];
     heroIcon.dataset.p = p;
     heroIcon.setAttribute('aria-label', LABEL[p]);
-    seg.innerHTML = ['claude', 'codex', 'agy'].map(k => `<button type="button" role="radio" data-p="${k}" aria-checked="${k === p}" class="${k === p ? 'on' : ''}">${SEG_ICONS[k]}${LABEL[k]}</button>`).join('');
+    seg.innerHTML = ['claude', 'codex', 'agy'].map(k => `<button type="button" role="radio" data-p="${k}" aria-checked="${k === p}" class="${k === p ? 'on' : ''}">${SEG_ICONS[k]}${LABEL[k]}<span class="pv-q" hidden></span></button>`).join('');
     seg.querySelectorAll('button').forEach(b => b.onclick = () => pickProv(b.dataset.p));
   }
   renderHint();
+  renderQuota();
+  loadQuota();
 }
+
+/* ---------- 11-29：首页按钮上的剩余额度、选中那家的详情（含重置倒计时） ----------
+   数据：quota 接口（打开首页时读，60 秒内不重复），之后跟着后台推的 quota 事件更新。
+   每家取：有余额（Codex 第三方服务）显示金额；有额度窗口显示最紧那个的剩余百分比；都没有就不显示。 */
+const VQ = {map: {}, at: 0};
+const toMs = v => (typeof v === 'number' && isFinite(v) && v > 0 ? (v < 1e12 ? v * 1000 : v) : null);
+const remOf = w => Math.round(100 - Math.max(0, Math.min(100, +w.usedPercent || 0)));
+function leftText(ms) {
+  if (ms <= 60_000) return '即将重置';
+  const m = Math.round(ms / 60_000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return (d ? `${d} 天${h % 24 ? ` ${h % 24} 小时` : ''}` : h ? `${h} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分钟`) + '后重置';
+}
+const money = (v, unit) => { const n = +v; const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 100 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
+function quotaOf(k) {
+  const p = VQ.map[k];
+  if (!p) return null;
+  const b = p.balance;
+  if (b && !b.error && b.remaining != null) {
+    const sp = b.spent || {};
+    return {badge: money(b.remaining, b.unit), low: false,
+            detail: `余额 ${money(b.remaining, b.unit)}` + (sp.week != null ? ` · 近 7 天实际扣费 ${money(sp.week, b.unit)}` : '')};
+  }
+  const ws = (p.ok && Array.isArray(p.windows) ? p.windows : []).filter(w => w && w.usedPercent != null);
+  if (!ws.length) return null;
+  const now = Date.now(), sorted = [...ws].sort((a, b) => remOf(a) - remOf(b)), t = sorted[0];
+  const detail = sorted.slice(0, 2).map(w => {
+    const r = toMs(w.resetsAt);
+    return `${w.label || w.id} 剩 ${remOf(w)}%` + (r && r > now ? `，${leftText(r - now)}` : '');
+  }).join('  ｜  ');  // 窗口名里本身带“·”，重置时间用逗号接、两个窗口用竖线分开
+  return {badge: remOf(t) + '%', low: remOf(t) <= 10, detail};
+}
+function renderQuota() {
+  const cur = S.cur ? curProv() : V.prov;
+  for (const b of seg.querySelectorAll('button[data-p]')) {
+    const q = quotaOf(b.dataset.p), el = b.querySelector('.pv-q');
+    if (!el) continue;
+    el.hidden = !q;
+    el.textContent = q ? q.badge : '';
+    el.classList.toggle('low', !!(q && q.low));
+    b.title = q ? `${LABEL[b.dataset.p]} · ${q.detail}` : '';
+  }
+  const q = quotaOf(cur);
+  qline.hidden = !q;
+  qline.textContent = q ? q.detail : '';
+}
+function takeQuotaV(d) {
+  if (!d || !Array.isArray(d.providers)) return;
+  for (const p of d.providers) if (p && p.id) VQ.map[p.id] = p;
+  renderQuota();
+}
+async function loadQuota() {
+  if (S.cur || Date.now() - VQ.at < 60_000) return;
+  VQ.at = Date.now();
+  try { takeQuotaV(await api('quota', {})); } catch {}
+}
+chain('onEvent', ev => { if (ev && ev.type === 'quota') takeQuotaV(ev); });
+setInterval(() => { if (!S.cur && body.classList.contains('h-home') && !document.hidden) renderQuota(); }, 60_000);  // 倒计时每分钟走一次
 function renderHint() {
   const p = S.cur ? curProv() : V.prov;
   if (p === 'claude') { hint.hidden = true; hint.textContent = ''; return; }

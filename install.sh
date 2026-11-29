@@ -38,6 +38,9 @@ fi
 if [ -d "$DIR/skills/claude-workbench-ui" ]; then
   mkdir -p "$HOME/.claude/skills"
   cp -R "$DIR/skills/claude-workbench-ui" "$HOME/.claude/skills/"
+  # 技能里的 cwb.py 路径：对话里有 CWB_DIR 就用它，没有时用这里写进去的仓库路径（不能写死 ~/claude-workbench）
+  "$DIR/.venv/bin/python" -I -c 'import sys; p, d = sys.argv[1], sys.argv[2]; s = open(p, encoding="utf-8").read(); open(p, "w", encoding="utf-8").write(s.replace("__CWB_DIR__", d))' \
+    "$HOME/.claude/skills/claude-workbench-ui/SKILL.md" "$DIR"
   echo "已安装可选 UI 联动技能到 ~/.claude/skills/claude-workbench-ui"
 fi
 

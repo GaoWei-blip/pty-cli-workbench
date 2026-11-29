@@ -9,14 +9,16 @@ description: 只在 Claude 工作台里可用：环境变量 CWB_PORT 存在时�
 
 先确认在 Claude 工作台里：`echo "$CWB_PORT"` 有输出才能用。没有输出就不要用这个技能，命令也会直接报错退出。
 
+脚本在工作台仓库的 `bin/cwb.py`：工作台启动对话时会设 `CWB_DIR`（仓库目录）；没有这个变量时（工作台更新前开的对话），用安装技能时写进来的路径。
+
 ## 命令
 
-脚本用绝对路径调用，不需要改 PATH：
+照原样复制命令（带引号），不需要改 PATH：
 
 ```bash
-python3 ~/claude-workbench/bin/cwb.py open <路径> [--line N]
-python3 ~/claude-workbench/bin/cwb.py web <网址>
-python3 ~/claude-workbench/bin/cwb.py shot <网址> [--out 路径] [--size 1280x800]
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" open <路径> [--line N]
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" web <网址>
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" shot <网址> [--out 路径] [--size 1280x800]
 ```
 
 - `open`：在右栏“预览”里打开文件或文件夹，`--line` 跳到第 N 行并高亮。支持代码、文本、Markdown、CSV、图片、PDF；Office 文件不支持。

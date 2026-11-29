@@ -1,8 +1,9 @@
 """第十三轮 G：在 Claude 工作台的对话里操作工作台界面。只用标准库。
 
-  python3 ~/claude-workbench/bin/cwb.py open <路径> [--line N]          右栏预览打开文件，可跳到第 N 行
-  python3 ~/claude-workbench/bin/cwb.py web <网址>                      右栏网页预览打开网址
-  python3 ~/claude-workbench/bin/cwb.py shot <网址> [--out 路径] [--size 1280x800]
+  python3 "$CWB_DIR/bin/cwb.py" open <路径> [--line N]          右栏预览打开文件，可跳到第 N 行
+  python3 "$CWB_DIR/bin/cwb.py" web <网址>                      右栏网页预览打开网址
+  python3 "$CWB_DIR/bin/cwb.py" shot <网址> [--out 路径] [--size 1280x800]
+  （CWB_DIR 是工作台仓库目录，工作台启动的对话里自动设好）
                                                                         给网址截图，输出 PNG 的路径
 
 端口、令牌、对话 ID 从工作台给 CLI 设的环境变量（CWB_PORT、CWB_TOKEN、CWB_SID、CWB_GEN）读取。

@@ -1675,7 +1675,7 @@ class Runner:
         args += PS.launch_args()  # 11-18 个性化：语气、排版开关、补充说明附加到系统提示
         args = CB.claude_args(sid, args)  # 第十七轮 M：协作开着时（父对话）加 --mcp-config、叫醒钩子、说明并进 --append-system-prompt；关着或子对话原样返回
         env = dict(LOGIN_ENV)
-        env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen)
+        env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen, CWB_DIR=ROOT)  # 11-29：CWB_DIR 给技能找 bin/cwb.py
         KEYS[self.pkey] = self
         try:
             h = PTYD.request({'op': 'open', 'key': self.pkey, 'argv': args, 'env': env, 'cwd': cwd, 'rows': ROWS, 'cols': COLS,

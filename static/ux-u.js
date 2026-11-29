@@ -238,10 +238,11 @@ function paceIcon(pace) {
   const [label, ic] = PACE[pace];
   return `<span class="uu-pace" data-pace="${pace}" role="img" aria-label="${esc(label)}" data-uutip="${esc(label)}">${ic}</span>`;
 }
-const usdAmt = w => (w.limitUsd != null ? ` · $${(+w.usedUsd || 0).toFixed(2)} / $${+w.limitUsd}` : '');  // 11-29：中转套餐窗口带金额
+// 11-29：中转套餐窗口的金额“$已用 / $上限”，放在右侧说明里（拼进窗口名会把名字列撑出去、压到进度条上）
+const usdAmt = w => (w.limitUsd != null ? `$${(+w.usedUsd || 0).toFixed(2)} / $${+w.limitUsd}` : '');
 function windowRow(w, now) {
   const rem = remainingPercent(w), tl = paceRemainingPercent(w, now), pace = paceOf(w, now), rin = formatResetsIn(w, now);
-  const r = resetMillis(w), at = r ? formatUpcoming(r, now) : null, label = String(w.label || w.id || '') + usdAmt(w);
+  const r = resetMillis(w), at = r ? formatUpcoming(r, now) : null, label = String(w.label || w.id || '');
   const summary = tl === null ? (rin ? `${label}：剩余 ${rem}%，${rin}` : `${label}：剩余 ${rem}%`)
     : rin ? `${label}：剩余 ${rem}%，窗口剩余 ${tl}%，${rin}` : `${label}：剩余 ${rem}%，窗口剩余 ${tl}%`;
   const tip = [tl !== null ? `剩余 ${rem}% · 窗口剩余 ${tl}%` : `剩余 ${rem}%`, tl !== null ? '竖线表示匀速消耗时的位置。' : '',
@@ -252,7 +253,7 @@ function windowRow(w, now) {
     `<div class="uu-bar" role="img" tabindex="0" aria-label="${esc(summary)}" data-uutip="${esc(tip)}">` +
       `<div class="uu-gap"${pm ? ` style="${pm.gap}"` : ''}><i class="trk"></i>${rem > 0 ? `<i class="fill" style="width:${rem}%"></i>` : ''}</div>` +
       (pm ? `<span class="uu-tick" data-tl="${tl}" style="${pm.tick}"></span>` : '') + '</div>' +
-    `<span class="uu-wr">${pace ? paceIcon(pace) : ''}<span class="uu-reset">${esc(rin || '')}</span></span></div>`;
+    `<span class="uu-wr">${pace ? paceIcon(pace) : ''}<span class="uu-reset">${esc([usdAmt(w), rin].filter(Boolean).join(' · '))}</span></span></div>`;
 }
 /* 11-29：Codex 用第三方服务（API Key，不是 ChatGPT 登录）时没有额度窗口；可以打开“查询余额”，
    后台读 Codex 配置里的令牌请求 {服务}/v1/usage（设置 prefs.codexBalance，默认关，见 quota_hub.refresh_codex_balance） */
@@ -260,7 +261,7 @@ function whyText(p) {
   if (p.thirdParty && p.unavailable && p.unavailable.reason === 'unsupported') return `使用第三方服务 ${p.thirdParty}，没有订阅额度窗口`;
   return (p.unavailable && p.unavailable.text) || '无法读取限额。';
 }
-const money = (v, unit) => { const n = Number(v); const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 100 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
+const money = (v, unit) => { const n = Number(v); const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 1000 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
 function balHtml(p) {
   const b = p.balance, host = p.thirdParty || (b && b.host) || '';
   if (b) {
@@ -381,9 +382,9 @@ function oldRow(w, now) {
   const lvl = used >= 95 ? 'red' : (hr !== null && hr < 0) || used >= 80 ? 'amber' : 'ok';
   const r = resetMillis(w), reset = r && r > now ? aboutT((r - now) / 1000) + '后重置' : '';
   const room = hr === null ? '' : hr >= 0 ? `余裕 ${hr}` : '<span class="no">无余裕</span>';
-  const label = String(w.label || w.id || '') + usdAmt(w);
+  const label = String(w.label || w.id || '');
   return `<div class="sj-q ${lvl}" data-k="${esc(w.id || label)}"><span class="sj-qn" title="${esc(label)}">${esc(label)}</span><span class="sj-qbar"><i style="width:${rem}%"></i></span>` +
-    `<b class="sj-qu">剩余 ${rem}%</b><span class="sj-qm">${[reset ? esc(reset) : '', room].filter(Boolean).join(' · ')}</span></div>`;
+    `<b class="sj-qu">剩余 ${rem}%</b><span class="sj-qm">${[esc(usdAmt(w)), reset ? esc(reset) : '', room].filter(Boolean).join(' · ')}</span></div>`;
 }
 function oldQcard(p, now) {
   const id = p.id, live0 = Array.isArray(p.windows) ? p.windows : [];

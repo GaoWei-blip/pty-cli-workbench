@@ -106,7 +106,7 @@ function leftText(ms) {
   const m = Math.round(ms / 60_000), h = Math.floor(m / 60), d = Math.floor(h / 24);
   return (d ? `${d} 天${h % 24 ? ` ${h % 24} 小时` : ''}` : h ? `${h} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分钟`) + '后重置';
 }
-const money = (v, unit) => { const n = +v; const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 100 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
+const money = (v, unit) => { const n = +v; const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 1000 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
 function quotaOf(k) {
   const p = VQ.map[k];
   if (!p) return null;

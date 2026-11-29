@@ -94,6 +94,7 @@
 /* ---------- 左栏：分组标题、多选 ---------- */
 .sgroup{color:var(--dim);font-size:11.5px;font-weight:500;line-height:1.35;letter-spacing:.03em;padding:10px 8px 4px 8px;user-select:none;-webkit-user-select:none}
 .slist>.sgroup:first-child{padding-top:4px}
+.slist>.srow:first-child{margin-top:4px}  /* 11-29：项目内不再出“今天/昨天”等组标题，第一行留一点间距 */
 #projects .srow{user-select:none;-webkit-user-select:none}
 .srow.sel{background:var(--accent-soft);color:var(--strong)}
 .srow.sel:hover{background:color-mix(in srgb,var(--accent) 18%,transparent)}
@@ -227,3 +228,29 @@
 .sj-ext #plList>.fx-item{margin:0;padding:9px 14px;border:1px solid var(--line);border-top:0;border-radius:0}
 .sj-ext #plList>.fx-item:first-child,.sj-ext #plList>:not(.fx-item)+.fx-item{border-top:1px solid var(--line);border-top-left-radius:var(--r-l);border-top-right-radius:var(--r-l)}
 .sj-ext #plList>.fx-item:last-child,.sj-ext #plList>.fx-item:has(+:not(.fx-item)){border-bottom-left-radius:var(--r-l);border-bottom-right-radius:var(--r-l)}
+
+/* 11-29：项目行右侧状态摘要（app.js projStat）：叠在悬停按钮位置，悬停时让给“⋯ ＋” */
+.pstat{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:6px;pointer-events:none;font-size:11.5px;font-weight:500;line-height:1}
+.prow:hover .pstat{display:none}
+.pstat i{font-style:normal;display:inline-flex;align-items:center;gap:4px}
+.pstat i::before{content:"";width:6px;height:6px;border-radius:50%}
+.ps-need{color:var(--accent)}.ps-need::before{background:var(--accent)}
+.ps-busy{color:var(--run)}.ps-busy::before{background:var(--run)}
+.ps-n{color:var(--dim);font-weight:400;min-width:12px;text-align:right}
+
+/* 11-29：项目层次——项目之间拉开、项目名统一加粗（展开的更深）、展开项目的竖线把它的对话框在一起 */
+#projects .proj+.proj{margin-top:6px}
+#projects .proj.open{margin-bottom:14px}
+#projects .pname{font-weight:600;font-size:14px;color:var(--fg2)}
+#projects .proj.open>.prow .pname{color:var(--strong)}
+#projects .proj.open>.slist::before{background:color-mix(in srgb,var(--fg) 14%,transparent)}
+
+/* 11-29：“更早”像分隔标签而不是一行对话（小号灰字、无底色块），展开的对话收进 .sold 再缩进一级 */
+#projects .sgroup.fold{min-height:24px;margin:8px 0 2px;padding:0 6px 0 10px;gap:6px;font-size:11.5px;font-weight:500;letter-spacing:.02em;color:var(--dim);background:none}
+#projects .sgroup.fold:hover{color:var(--fg2);background:none}
+#projects .sgroup.fold .fn{margin-left:0;padding:0;background:none;color:inherit;font-weight:400}
+#projects .sgroup.fold .fn::before{content:"· "}
+.sold{position:relative;margin:0 0 2px 12px;padding-left:5px}
+.sold::before{content:"";position:absolute;left:0;top:3px;bottom:5px;width:1px;background:var(--side-tree,var(--line))}
+.sold .srow .stitle{color:var(--fg2)}
+.sold .srow.active .stitle{color:var(--fg)}

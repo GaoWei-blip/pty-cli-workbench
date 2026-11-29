@@ -777,6 +777,23 @@ async function renameSession(s) {
   try { await api('rename', {sid: s.sid, name: v}); if (s.sid === S.cur) { S.title = v.trim() || S.title; renderTop(); } refreshSide(true); } catch (e) { toast(e.message); }
 }
 function projName(sid) { for (const p of S.projects) if (p.sessions.some(s => s.sid === sid)) return p.name; return ''; }
+/* 11-29：项目行右侧的状态摘要（收起时也能看出哪个项目有动静）：待处理数（等确认＋跑完未读，强调色）、进行中数（橙色）、对话总数（灰）。
+   叠在悬停按钮的位置上，悬停时让给按钮（样式在 feat.css .pstat） */
+function projStat(p) {
+  const ux = window.CWB && CWB.ux, perm = new Set([...(S.perms || new Map()).values()].map(x => x && x.sid));
+  let n = 0, need = 0, busy = 0;
+  for (const s of p.sessions || []) {
+    if (s.archived) continue;
+    n++;
+    // 和左栏“待处理”队列（ux-q.js collect）同一顺序：等确认 > 进行中 > 跑完未读；正在跑的不算未读
+    if (s.attention || perm.has(s.sid)) { need++; continue; }
+    if (s.busy) { busy++; continue; }
+    try { if (ux && ux.isUnread && s.sid !== S.cur && ux.isUnread(s.sid)) need++; } catch {}
+  }
+  if (!n) return '';
+  const tip = [need && `${need} 个待处理`, busy && `${busy} 个进行中`, `共 ${n} 个对话`].filter(Boolean).join('，');
+  return `<span class="pstat" title="${tip}">${need ? `<i class="ps-need">${need}</i>` : ''}${busy ? `<i class="ps-busy">${busy}</i>` : ''}<span class="ps-n">${n}</span></span>`;
+}
 function projectGroup(p, ss, f, nameCount) {
   const key = (p.archKey ? 'arch:' : '') + p.cwd;  // 11-11：“已归档”区里列出的项目，展开状态和主列表分开记
   const open = !!f || S.expanded.has(key);
@@ -785,7 +802,7 @@ function projectGroup(p, ss, f, nameCount) {
   const parent = p.cwd.split('/').slice(-2, -1)[0] || '';
   const hint = nameCount[p.name] > 1 && parent ? `<span class="phint">${esc(parent)}</span>` : '';
   g.innerHTML = `<div class="prow" title="${esc(p.cwd)}"><span class="caret"></span><span class="pname">${esc(p.name)}${hint}</span>` +
-    `<button class="pbtn" data-a="more" title="更多">⋯</button><button class="pbtn" data-a="new" title="新对话">＋</button></div>`;
+    projStat(p) + `<button class="pbtn" data-a="more" title="更多">⋯</button><button class="pbtn" data-a="new" title="新对话">＋</button></div>`;
   g.querySelector('.prow').onclick = e => {
     const a = e.target.dataset.a;
     if (a === 'new') return newSession(p.cwd);
@@ -796,18 +813,24 @@ function projectGroup(p, ss, f, nameCount) {
   if (open) {
     const list = document.createElement('div'); list.className = 'slist';
     if (!ss.length) list.innerHTML = '<div class="pempty">暂无对话</div>';
-    // 第十一轮 B：项目内按“需要处理 / 进行中 / 今天 / 昨天 / 更早”分组（分组规则在 feat.js），空组不显示
-    for (const [label, items] of (window.CWB && CWB.groupSessions ? CWB.groupSessions(ss) : [['', ss]])) {
+    // 第十一轮 B：项目内按“需要处理 / 进行中 / 今天 / 昨天 / 更早”分组排序（分组规则在 feat.js），空组不显示
+    // 11-29：只有“更早”出组标题（它要折叠）；其余不出标题，只保留排序——需要处理、进行中仍在最前（行首圆点区分），
+    //        行尾已有时间，“今天/昨天”标题等于多一层，层级只留“项目 → 对话”
+    const groups = window.CWB && CWB.groupSessions ? CWB.groupSessions(ss) : [['', ss]];
+    for (const [label, items] of groups) {
       if (label === '更早' && !S.filter.trim() && !(window.CWB && CWB.sideFilter)) {  // “更早”默认收起，点组标题展开；收起时只留当前打开的那条（第十五轮 F2：按状态筛选时也展开）
         const ok = 'oldOpen.' + key, on = !!store.get(ok);
         const h = Object.assign(document.createElement('div'), {className: 'sgroup fold' + (on ? ' open' : '')});
         h.innerHTML = '<span class="fc"></span>更早<span class="fn">' + items.length + '</span>';
         h.onclick = () => { store.set(ok, on ? null : 1); renderSide(); };
         list.appendChild(h);
-        (on ? items : items.filter(s => s.sid === S.cur)).forEach(s => list.appendChild(sessionRow(s)));
+        // 11-29：“更早”里的对话收进子容器（再缩进一级、自己一条细竖线、标题稍淡），看得出属于“更早”这一组
+        const sub = document.createElement('div'); sub.className = 'sold';
+        (on ? items : items.filter(s => s.sid === S.cur)).forEach(s => sub.appendChild(sessionRow(s)));
+        if (sub.childElementCount) list.appendChild(sub);
         continue;
       }
-      if (label) list.appendChild(Object.assign(document.createElement('div'), {className: 'sgroup', textContent: label}));
+      // 11-29：其余分组不出标题
       items.forEach(s => list.appendChild(sessionRow(s)));
     }
     g.appendChild(list);

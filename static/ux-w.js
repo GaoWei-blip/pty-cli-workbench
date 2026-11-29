@@ -300,7 +300,7 @@ function decoSide() {
     const st = row.querySelector('.stitle');
     if (s.cwbParent) {
       row.classList.add('w-kid');
-      if (st && !st.querySelector('.w-arrow')) st.insertAdjacentHTML('afterbegin', '<span class="w-arrow">↳</span>');
+      if (st && !st.querySelector('.w-arrow')) st.insertAdjacentHTML('afterbegin', '<span class="w-arrow">└</span>');
       const prov = s.prov || 'claude';
       const own = row.querySelector('.pv-tag, .v-ptag');  // ux-v 的标识和 .stitle 平级（复核 M-4）：有了就不再加，免得显示两遍
       if (own) row.querySelectorAll('.w-kpv').forEach(x => x.remove());
@@ -357,7 +357,7 @@ function foldSide(box) {
     }
     btn.className = 'w-fold' + (open ? ' w-open' : '') + (att ? ' w-att' : run ? ' w-run' : '');
     btn.setAttribute('aria-expanded', String(open));
-    btn.innerHTML = '<svg class="w-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.75 7.75 6 4.5 9.25"/></svg>' + kids.length;
+    btn.innerHTML = '<svg class="w-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.75 7.75 6 4.5 9.25"/></svg>' + kids.length;  // 11-29 试过加“子任务”三字：左栏太窄，标题被挤没，改回只有数字（悬停有说明）
     btn.title = `${kids.length} 个子对话` + (s.cwbKids ? `，${s.cwbKids} 个在跑` : '') + (att ? '，有等你处理的' : '') +
       (searching ? '' : ' · 点击' + (open ? '收起' : '展开'));
   });

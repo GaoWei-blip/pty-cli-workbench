@@ -43,8 +43,10 @@
 .w-banner{display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted);background:var(--bg,transparent)}
 .w-banner .w-bp{font-size:12.5px;padding:0;color:var(--accent)}
 .w-bn{color:var(--dim);font-size:11.5px}
-.srow.w-kid{padding-left:22px}
-.w-arrow{color:var(--dim);margin-right:4px}
+/* 11-29：子任务缩进一级、小一号、颜色淡一些，前面“└”，看得出挂在上面那条父对话下 */
+.srow.w-kid{padding-left:26px;min-height:30px;font-size:12.5px;color:var(--muted)}
+.srow.w-kid.active{color:var(--fg)}
+.w-arrow{color:var(--dim);margin-right:5px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
 .w-kpv{margin-left:6px;padding:0 5px;border-radius:4px;background:var(--code);color:var(--muted);font-size:10.5px;line-height:16px;vertical-align:1px}
 .w-cnt{flex:none;min-width:16px;height:16px;padding:0 4px;margin-right:4px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:10.5px;line-height:16px;text-align:center}
 .w-dlg{margin-top:12px}

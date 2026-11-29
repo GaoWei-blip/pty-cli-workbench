@@ -62,6 +62,7 @@ _state = {}        # pid -> 最近一次的 P（不含按当前时间算的 elap
 _busy = {}         # pid -> threading.Event（正在刷新；完成时 set）
 _last_try = {}     # pid -> 最近一次开始刷新的时间（秒）
 _codex_raw = {}    # {'ts': 毫秒, 'raw': account/rateLimits/read 的原始结果}：临时进程读到的
+_codex_bal = {}    # 11-29：第三方服务余额 {'ts', 'host', 'remaining', 'unit', 'active'} 或 {'ts', 'host', 'error'}
 _sig = {}          # pid -> 上次推送的指纹
 _started = [False]
 
@@ -334,6 +335,33 @@ def codex_file():
 
 
 def read_codex():
+    p = _read_codex()
+    try:
+        cp = codex_custom_provider()
+    except Exception:
+        cp = None
+    if cp:
+        import urllib.parse
+        p['thirdParty'] = urllib.parse.urlparse(cp[0]).hostname or ''  # 11-29：用第三方服务（只给域名，令牌不出这个模块）
+    bal = codex_balance_out()
+    if bal:
+        p['balance'] = bal  # 11-29：第三方服务余额（界面在“没有额度窗口”时显示它）
+    return p
+
+
+def balance_pref_changed():
+    """设置里开关余额查询后：只查一次余额（不跑整套 Codex 刷新），重组 Codex 的 P 并推送。"""
+    def run():
+        try:
+            refresh_codex_balance()
+        except Exception as e:
+            log('Codex 余额：出错', repr(e))
+        _load('codex')
+        push(force=True)
+    threading.Thread(target=run, daemon=True, name='quota-codex-balance').start()
+
+
+def _read_codex():
     """组装 Codex 的 P：状态以 data/quota-codex.json 为准（P 线和这里都往里写）；窗口用 T3 的规则从原始结果重算。"""
     prev = _state.get('codex')
     p = empty_p('codex', 'protocol')
@@ -394,10 +422,125 @@ def read_codex():
     return keep_last_good(p, prev)
 
 
+# ---------------------------------------------------------------- 11-29：Codex 用第三方服务时查余额（设置里打开 codexBalance 才查）
+# Codex 用自定义 model_provider（API Key，不是 ChatGPT 登录）时，account/rateLimits/read 读不到额度窗口（-32600）。
+# 很多中转平台提供 GET {base_url}/v1/usage（CC Switch 的用量查询脚本也用它），返回剩余余额。
+# 这要读 Codex 配置里的令牌并发请求，和“工作台不碰凭证”的默认做法不同，所以默认关闭；只请求 Codex 配置里的那个 base_url。
+BAL_TIMEOUT = float(os.environ.get('CWB_QUOTA_BAL_TIMEOUT') or 10)
+
+
+def balance_enabled():
+    try:
+        return bool((NS['load_prefs']() or {}).get('codexBalance'))
+    except Exception:
+        return False
+
+
+def codex_custom_provider():
+    """读 Codex 配置：自定义 provider（不是 openai）且是 https 时返回 (base_url, 令牌)，否则 None。
+    令牌：experimental_bearer_token，或 env_key 指的环境变量（取登录 shell 的环境）。令牌不写日志、不返回给界面。"""
+    try:
+        import tomllib
+    except ImportError:
+        return None
+    ch = os.environ.get('CODEX_HOME') or os.path.join(home(), '.codex')
+    try:
+        with open(os.path.join(ch, 'config.toml'), 'rb') as f:
+            cfg = tomllib.load(f)
+    except Exception:
+        return None
+    pid = str(cfg.get('model_provider') or '')
+    prov = (cfg.get('model_providers') or {}).get(pid) if pid and pid != 'openai' else None
+    if not isinstance(prov, dict):
+        return None
+    base = str(prov.get('base_url') or '').strip().rstrip('/')
+    if not base.startswith('https://'):
+        return None
+    tok = prov.get('experimental_bearer_token')
+    if not tok and prov.get('env_key'):
+        env = NS.get('LOGIN_ENV') or {}
+        tok = env.get(str(prov['env_key'])) or os.environ.get(str(prov['env_key']))
+    if not isinstance(tok, str) or not tok.strip():
+        return None
+    return base, tok.strip()
+
+
+def parse_balance(d):
+    """和 CC Switch 的用量查询脚本同一取法：remaining ?? quota.remaining ?? balance；unit 默认 USD；is_active 默认 True。"""
+    if not isinstance(d, dict):
+        return None
+    q = d.get('quota') if isinstance(d.get('quota'), dict) else {}
+    rem = d.get('remaining', q.get('remaining', d.get('balance')))
+    try:
+        rem = float(rem)
+    except (TypeError, ValueError):
+        return None
+    unit = str(d.get('unit') or q.get('unit') or 'USD')
+    act = d.get('is_active', d.get('isValid', True))
+    return {'remaining': rem, 'unit': unit[:12], 'active': act is not False}
+
+
+def tls_context():
+    """带令牌的请求必须验证证书。独立安装的 Python（uv、python.org）在 macOS 上常常找不到系统根证书
+    （cafile 为 None → CERTIFICATE_VERIFY_FAILED，curl 却能连）：依次用 certifi、/etc/ssl/cert.pem、Python 默认。"""
+    import ssl
+    for get in (lambda: __import__('certifi').where(), lambda: '/etc/ssl/cert.pem'):
+        try:
+            f = get()
+            if f and os.path.exists(f):
+                return ssl.create_default_context(cafile=f)
+        except Exception:
+            pass
+    return ssl.create_default_context()
+
+
+def refresh_codex_balance():
+    if not balance_enabled():
+        _codex_bal.clear()
+        return
+    cp = codex_custom_provider()
+    if not cp:
+        _codex_bal.clear()
+        return
+    base, tok = cp
+    import urllib.parse
+    import urllib.request
+    host = urllib.parse.urlparse(base).hostname or ''
+    url = (base[:-3] if base.endswith('/v1') else base) + '/v1/usage'
+    out = {'ts': now_ms(), 'host': host}
+    try:
+        req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + tok, 'Accept': 'application/json',
+                                                   'User-Agent': 'claude-workbench-quota/1.0'})
+        with urllib.request.urlopen(req, timeout=BAL_TIMEOUT, context=tls_context()) as r:
+            b = parse_balance(json.loads(r.read(200_000).decode('utf-8', 'replace')))
+        if b:
+            out.update(b)
+        else:
+            out['error'] = '返回里没有余额字段'
+    except Exception as e:
+        code = getattr(e, 'code', None)
+        reason = getattr(e, 'reason', None)
+        out['error'] = f'HTTP {code}' if code else ('证书验证失败' if 'CERTIFICATE' in str(reason) else type(e).__name__)
+        log('Codex 余额：查询失败', host, out['error'])
+    _codex_bal.clear()
+    _codex_bal.update(out)
+
+
+def codex_balance_out():
+    """给界面的余额（不含令牌）；设置关了或没查过返回 None。"""
+    if not _codex_bal or not balance_enabled():
+        return None
+    return dict(_codex_bal)
+
+
 def refresh_codex():
     """Codex 进程在：用它读（prov_codex.CodexAdapter.read_quota，写 data/quota-codex.json）；
     不在：临时起一个 codex app-server，只做 initialize＋config/read＋account/rateLimits/read，然后关掉。
     临时进程不登记到适配器（不算进 prov-busy 的进程和 restart_when_idle 的忙闲判断），单独进程组，结束时整组收掉。"""
+    try:
+        refresh_codex_balance()
+    except Exception as e:
+        log('Codex 余额：出错', repr(e))
     a = codex_adapter()
     if a is None:
         return
@@ -777,7 +920,8 @@ def push(force=False):
         # 复核 REVIEW-U 第 2 条：指纹去掉按当前时间算的 elapsed（每个节拍都变），额度没变就不推、页面不重画；节奏档位变了照推
         sig = json.dumps([[p.get('ts'), p.get('ok'), [{k: v for k, v in w.items() if k != 'elapsed'} if isinstance(w, dict) else w
                                                      for w in (p.get('windows') or [])],
-                           p.get('unavailable'), p.get('checking')] for p in ps], sort_keys=True, default=str)
+                           p.get('unavailable'), p.get('checking'),
+                           {k: v for k, v in (p.get('balance') or {}).items() if k != 'ts'}] for p in ps], sort_keys=True, default=str)
         if not force and _sig.get('all') == sig:
             return
         _sig['all'] = sig

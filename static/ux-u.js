@@ -346,8 +346,27 @@ function claudeOldInner(qd) {
 function claudeOldCard() {
   const qd = QS.legacy;
   const upd = qd && qd.ts ? (qd.stale ? `${aboutT(qd.age || 0)}前的数据` : '更新于 ' + hm(qd.ts * 1000)) : '';
-  return `<div class="sj-qcard uu-qold" data-p="claude"><div class="sj-qh">Claude<span${qd && qd.stale ? ' class="stale"' : ''}>${esc(upd)}</span></div>${claudeOldInner(qd)}</div>`;
+  return `<div class="sj-qcard uu-qold" data-p="claude"><div class="sj-qh">Claude<span${qd && qd.stale ? ' class="stale"' : ''}>${esc(upd)}</span></div>${claudeOldInner(qd)}${relayHtml()}</div>`;
 }
+/* 11-29：Claude 走中转（CRS）时由工作台自己查额度（prefs.claudeRelayQuota，默认关；quota_hub.refresh_claude_relay）。
+   中转方的状态栏脚本只认旧格式 Key，新 Key 查不到额度；工作台照脚本的两步查询，写同一个额度文件。 */
+function relayHtml() {
+  const c = QS.map.claude, rl = c && c.relay;
+  if (!rl) return '';
+  if (rl.on) return `<div class="uu-bal off"><span class="m">由工作台查询 ${esc(rl.host)} 的额度，10 分钟一次</span><button type="button" class="link" data-qa="relay-off">关闭</button></div>`;
+  return `<div class="uu-bal off"><button type="button" class="link" data-qa="relay-on">由工作台查询额度</button>` +
+    `<span class="m">中转的状态栏脚本不认新格式的 Key；打开后会读 Claude 设置里的 Key，向 ${esc(rl.host)} 查询</span></div>`;
+}
+document.addEventListener('click', async e => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-qa=relay-on],[data-qa=relay-off]') : null;
+  if (!btn) return;
+  const on = btn.dataset.qa === 'relay-on';
+  btn.disabled = true;
+  try { await api('prefs', {set: {claudeRelayQuota: on}}); } catch (err) { btn.disabled = false; return; }
+  if (btn.isConnected) btn.textContent = on ? '查询中…' : '已关闭';
+  // Claude 卡用 quota 接口的老字段，quota 事件里没有：后台查完（两步请求）再读一次
+  for (const ms of [4000, 12000]) setTimeout(() => { api('quota', {provider: st.prov}).then(takeQuota).catch(() => {}); }, ms);
+});
 /* ---------- 11-23 用户要求：Codex、Antigravity 页也是老样式，额度卡照 Claude 老卡的写法：每个窗口一行（名字、剩余条、“剩余 X%”、
    “约 N 天后重置 · 余裕 N”，颜色分档同老卡），余裕＝窗口已过去的％－已用％；套餐写在标题旁，代理提示、积分、重置额度放卡片底部一行小字；
    读不到时显示原因（有上次读到的就照样列出来、标成过时） ---------- */

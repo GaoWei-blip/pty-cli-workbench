@@ -240,6 +240,8 @@ def load_prefs(c=None):
         out['ctxStatus'] = False
     if p.get('codexBalance') is True:  # 11-29：Codex 用第三方服务时读配置里的令牌查余额（quota_hub），默认关，只在打开时带
         out['codexBalance'] = True
+    if p.get('claudeRelayQuota') is True:  # 11-29：Claude 走中转时由工作台查额度（quota_hub.refresh_claude_relay），默认关
+        out['claudeRelayQuota'] = True
     return out
 
 
@@ -336,8 +338,17 @@ def api_prefs(b):
                 cur.pop('codexBalance', None)
                 if st.get('codexBalance') is True:
                     cur['codexBalance'] = True
+            if 'claudeRelayQuota' in st:
+                cur.pop('claudeRelayQuota', None)
+                if st.get('claudeRelayQuota') is True:
+                    cur['claudeRelayQuota'] = True
             c['prefs'] = cur
             save_conf(c)
+        if 'claudeRelayQuota' in st:  # 11-29：开关 Claude 中转额度查询，马上查一次并推送
+            try:
+                QH.relay_pref_changed()
+            except Exception as e:
+                log('Claude 额度：开关后刷新失败', repr(e))
         if 'codexBalance' in st:  # 11-29：开关 Codex 余额查询，马上查一次并推送
             try:
                 QH.balance_pref_changed()

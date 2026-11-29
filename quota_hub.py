@@ -42,7 +42,7 @@ NS = {}
 PIDS = ('claude', 'codex', 'agy')
 LABEL = {'claude': 'Claude', 'codex': 'Codex', 'agy': 'Antigravity'}
 STALE_MS = 15 * 60 * 1000          # U2：超过 15 分钟没更新标“可能已过时”
-EVERY = {'codex': 600, 'agy': 900}  # U3：Codex 每 10 分钟、agy 每 15 分钟
+EVERY = {'codex': 600, 'agy': 900, 'claude': 600}  # U3：Codex 每 10 分钟、agy 每 15 分钟；11-29 Claude 中转额度每 10 分钟（开关关着时直接返回）
 OPEN_THROTTLE = 60                  # 打开页面时的“立即读”：同一家 60 秒内不重复
 WAIT_MAX = 20                       # X1：max_age 当场刷新最多等 20 秒
 AGY_TIMEOUT = float(os.environ.get('CWB_QUOTA_AGY_TIMEOUT') or 30)   # T3 antigravityUsageLimits：30 秒
@@ -222,6 +222,14 @@ def claude_windows(d):
 
 
 def read_claude():
+    p = _read_claude()
+    rl = claude_relay_out()
+    if rl:
+        p['relay'] = rl  # 11-29：界面据此显示“由工作台查询中转额度”的开关
+    return p
+
+
+def _read_claude():
     prev = _state.get('claude')
     p = empty_p('claude', 'file')
     d = read_json(claude_file())
@@ -245,6 +253,224 @@ def read_claude():
         return keep_last_good(p, prev)
     p.update(ok=True, windows=ws)
     return keep_last_good(p, prev)
+
+
+# ---------------------------------------------------------------- 11-29：Claude 走中转（CRS）时由工作台自己查额度
+# 中转方的状态栏脚本 ~/.claude/crs-statusline.sh 查完会写 ~/.claude/.crs-quota.json（上面 read_claude 读的就是它），
+# 但脚本只认旧格式的 Key（cr_ + 64 位十六进制），新格式的 Key 一律不查。这里照脚本的两步查询：
+#   POST {CRS_DATA}/get-key-id {apiKey} → viewToken；POST {CRS_DATA}/user-stats {viewToken, setupVersion} → claudeUsage
+# 写同一个文件、同一个格式（工作台、VS Code 额度条都能读）。默认关闭（prefs.claudeRelayQuota）。
+# 防封 IP：中转方 24 小时内 5 次“查不到的 Key”会自动封 IP。所以：查询地址取脚本里写死的 CRS_DATA，且要和
+# ANTHROPIC_BASE_URL 同一个域名、Key 以 cr_ 开头才查；服务端明确说 Key 不可用后 24 小时内不再查；平时 10 分钟一次。
+CLAUDE_EVERY = 600
+RELAY_TIMEOUT = float(os.environ.get('CWB_QUOTA_RELAY_TIMEOUT') or 20)
+KEYBAD_SECS = 86400
+
+
+def relay_enabled():
+    try:
+        return bool((NS['load_prefs']() or {}).get('claudeRelayQuota'))
+    except Exception:
+        return False
+
+
+def _domain(host):
+    parts = (host or '').lower().strip('.').split('.')
+    return '.'.join(parts[-2:]) if len(parts) >= 2 else ''
+
+
+def claude_relay():
+    """(查询地址, Key, 中转域名) 或 None。Key 只在这个模块里用，不写日志、不给界面。"""
+    import re
+    import urllib.parse
+    st = read_json(os.path.join(home(), '.claude', 'settings.json')) or {}
+    env = st.get('env') if isinstance(st.get('env'), dict) else {}
+    base, key = str(env.get('ANTHROPIC_BASE_URL') or ''), env.get('ANTHROPIC_AUTH_TOKEN')
+    if not base or not isinstance(key, str) or not key.startswith('cr_'):
+        return None
+    try:
+        with open(os.path.join(home(), '.claude', 'crs-statusline.sh'), encoding='utf-8', errors='replace') as f:
+            src = f.read(200_000)
+    except OSError:
+        return None
+    m = re.search(r"^CRS_DATA=['\"]?(https://[^'\"\s]+)", src, re.M)
+    if not m:
+        return None
+    data = m.group(1).rstrip('/')
+    bh, dh = urllib.parse.urlparse(base).hostname, urllib.parse.urlparse(data).hostname
+    if not _domain(bh) or _domain(bh) != _domain(dh):
+        return None
+    ver = re.search(r"^CRS_SETUP_VER=['\"]?([^'\"\s]*)", src, re.M)
+    return data, key.strip(), _domain(dh), (ver.group(1) if ver else '')
+
+
+def _keysum(key):
+    import hashlib
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def keybad_path():
+    return os.path.join(data_dir(), 'claude-relay.keybad')
+
+
+def _post(url, doc):
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps(doc).encode(), method='POST',
+                                 headers={'Content-Type': 'application/json', 'Accept': 'application/json',
+                                          'User-Agent': 'claude-workbench-quota/1.0'})
+    try:
+        with urllib.request.urlopen(req, timeout=RELAY_TIMEOUT, context=tls_context()) as r:
+            return r.read(2_000_000).decode('utf-8', 'replace')
+    except Exception as e:
+        body = ''
+        try:
+            body = e.read(200_000).decode('utf-8', 'replace') if hasattr(e, 'read') else ''
+        except Exception:
+            pass
+        if body:  # 4xx 的正文里可能就是 key_not_found 之类，交给调用方判断
+            return body
+        raise
+
+
+def _walk(x, key, out):
+    """按文档顺序找出所有名为 key 的字典值。"""
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if k == key and isinstance(v, dict):
+                out.append(v)
+            _walk(v, key, out)
+    elif isinstance(x, list):
+        for v in x:
+            _walk(v, key, out)
+    return out
+
+
+def _first(x, key):
+    if isinstance(x, dict):
+        if key in x and not isinstance(x[key], (dict, list)):
+            return x[key]
+        for v in x.values():
+            r = _first(v, key)
+            if r is not None:
+                return r
+    elif isinstance(x, list):
+        for v in x:
+            r = _first(v, key)
+            if r is not None:
+                return r
+    return None
+
+
+def _iso_epoch(s):
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(str(s).replace('Z', '+00:00')).timestamp())
+    except Exception:
+        return None
+
+
+def relay_windows(doc):
+    """user-stats 的返回 → crs 文件的 w：取最后一个 claudeUsage（服务端把在用的号放在最后，和脚本一致）。"""
+    us = _walk(doc, 'claudeUsage', [])
+    if not us:
+        return []
+    u, out = us[-1], []
+    for k, lbl, hours in (('fiveHour', '5h', 5), ('sevenDay', '7d', 168), ('sevenDayOpus', None, 168)):
+        b = u.get(k)
+        if not isinstance(b, dict) or not isinstance(b.get('utilization'), (int, float)):
+            continue
+        out.append({'lbl': lbl or str(b.get('modelName') or 'Opus'), 'u': b['utilization'],
+                    'r': _iso_epoch(b.get('resetsAt')), 't': hours * 3600})
+    return out
+
+
+def write_claude_file(doc):
+    p = claude_file()
+    tmp = p + f'.tmp.{os.getpid()}'
+    try:
+        old = os.umask(0o077)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(doc, f, ensure_ascii=False)
+        finally:
+            os.umask(old)
+        os.replace(tmp, p)
+    except Exception as e:
+        log('Claude 额度：写文件失败', repr(e))
+
+
+def refresh_claude_relay():
+    if not relay_enabled():
+        return
+    cr = claude_relay()
+    if not cr:
+        return
+    data, key, dom, ver = cr
+    ks, bad = _keysum(key), read_json(keybad_path()) or {}
+    if bad.get('k') == ks and time.time() - float(bad.get('ts') or 0) < KEYBAD_SECS:
+        return  # 服务端说过这把 Key 不可用：24 小时内不再试（防自动封 IP）
+    now = int(time.time())
+
+    def key_bad(text, remember):
+        if remember:
+            try:
+                os.makedirs(data_dir(), exist_ok=True)
+                write_json(keybad_path(), {'ts': time.time(), 'k': ks})
+            except Exception:
+                pass
+        write_claude_file({'ts': now, 'w': [], 'err': text})
+        log('Claude 额度：', text, dom)
+    try:
+        resp = _post(data + '/get-key-id', {'apiKey': key})
+    except Exception as e:
+        log('Claude 额度：查询失败', dom, type(e).__name__)
+        return
+    try:
+        rd = json.loads(resp)
+    except ValueError:
+        rd = None
+    vt = _first(rd, 'viewToken') if rd is not None else None
+    if not vt:
+        if '"key_not_found"' in resp or '"invalid_request_error"' in resp:
+            key_bad('Key 不可用', True)
+        return
+    try:
+        body = _post(data + '/user-stats', {'viewToken': vt, 'setupVersion': ver})
+        doc = json.loads(body)
+    except Exception as e:
+        log('Claude 额度：查询失败', dom, type(e).__name__)
+        return
+    if '"key_disabled"' in body:
+        return key_bad('Key 已停用', False)
+    if '"key_not_found"' in body:
+        return key_bad('Key 不可用', True)
+    if _first(doc, 'expired') is True:
+        return key_bad('Key 已到期', False)
+    ws = relay_windows(doc)
+    if ws:
+        write_claude_file({'ts': now, 'w': ws})
+    else:
+        log('Claude 额度：返回里没有额度窗口', dom)
+
+
+def claude_relay_out():
+    """给界面：能不能由工作台查（中转域名），开没开。"""
+    try:
+        cr = claude_relay()
+    except Exception:
+        cr = None
+    return {'host': cr[2], 'on': relay_enabled()} if cr else None
+
+
+def relay_pref_changed():
+    def run():
+        try:
+            refresh_claude_relay()
+        except Exception as e:
+            log('Claude 额度：出错', repr(e))
+        _load('claude')
+        push(force=True)
+    threading.Thread(target=run, daemon=True, name='quota-claude-relay').start()
 
 
 # ---------------------------------------------------------------- Codex（codexUsageLimits.ts）
@@ -881,7 +1107,7 @@ def refresh_agy():
 
 # ---------------------------------------------------------------- 刷新调度
 READERS = {'claude': read_claude, 'codex': read_codex, 'agy': read_agy}
-REFRESHERS = {'codex': refresh_codex, 'agy': refresh_agy}
+REFRESHERS = {'codex': refresh_codex, 'agy': refresh_agy, 'claude': refresh_claude_relay}
 
 
 def _load(pid):

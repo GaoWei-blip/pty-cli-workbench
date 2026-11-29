@@ -1735,7 +1735,7 @@ function connect() {
 }
 
 window.CWB = {S, api, $, esc, md, enhance, toast, menu, closeMenu, askText, copy, lightbox, openSession, newSession, load, insertText, forkAt, loadOlder, loadUntil,
-  send: () => send(), shortPath, fileUrl, refreshSide, renderSide, statText, fmtTok, fmtSecs, findSession, sessTitle, toggleProject,
+  send: () => send(), shortPath, fileUrl, refreshSide, renderSide, sessionRow, statText, fmtTok, fmtSecs, findSession, sessTitle, toggleProject,
   changedFiles, userItems, langOf, hl, openPath, control, renderItem, addMore, sendText: t => send(false, t)};
 Object.assign(window.CWB, {clearMain, addPaths, showModal});  // 第十一轮 B：批量删除、粘贴文件、弹窗关闭后补显授权
 Object.assign(window.CWB, {turnInfo, nearBottom, toBottom, sendImmediate: () => send(true)});  // 第十二轮 D：过程折叠、立即发送

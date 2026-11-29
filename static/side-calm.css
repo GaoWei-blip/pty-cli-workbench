@@ -1,0 +1,20 @@
+/* 11-29：左栏降噪——颜色只留给“需要你”（强调色：等确认、跑完未读）和“正在跑”（橙色），其余一律中性灰。
+   放在所有样式之后加载，只覆盖 #projects 里的东西。 */
+
+/* 1. 进程开着但空闲的绿点不显示（没有要你做的事） */
+#projects .sdot.on{display:none}
+
+/* 2. 提供方标签：去掉彩色底，浅灰小字 */
+#projects .pv-tag{color:var(--dim);background:none;box-shadow:inset 0 0 0 .5px var(--line2,var(--line));font-weight:400}
+#projects .srow.active .pv-tag{color:var(--muted)}
+
+/* 3. 文件夹图标统一灰色：展开、收起只靠图标形状区分，橙色只留给“进行中” */
+#projects .proj.open>.prow>.caret{background:var(--muted)}
+#projects .prow:hover>.caret{background:var(--fg2)}
+
+/* 4. 项目名减轻：常规字重，展开的颜色稍深、略加粗 */
+#projects .pname{font-weight:500;color:var(--fg2)}
+#projects .proj.open>.prow .pname{font-weight:550;color:var(--fg)}
+
+/* 5. 行尾未读小圆点再小一点（主要提醒交给顶部“待处理”） */
+#projects .srow .ux-unread{width:5px;height:5px}

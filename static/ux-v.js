@@ -297,6 +297,7 @@ function renderBadge() {
 }
 
 /* ================= 3. 左栏标识、删除确认 ================= */
+const SHORT = {agy: 'Agy'};
 function decoSide() {
   for (const row of document.querySelectorAll('#projects .srow[data-sid]')) {
     const s = C.findSession(row.dataset.sid), p = s && s.prov;
@@ -304,7 +305,8 @@ function decoSide() {
     if (!p) { if (ex) ex.remove(); continue; }
     if (ex && ex.dataset.p === p) continue;
     if (ex) ex.remove();
-    const t = mk('span', 'pv-tag', esc(LABEL[p] || p)); t.dataset.p = p; t.title = '这是 ' + (LABEL[p] || p) + ' 对话';
+    // 11-29：左栏地方窄，标签用短名（Antigravity → Agy），全名放悬停提示
+    const t = mk('span', 'pv-tag', esc(SHORT[p] || LABEL[p] || p)); t.dataset.p = p; t.title = '这是 ' + (LABEL[p] || p) + ' 对话';
     const st = row.querySelector('.stitle');  // 放在标题后面、和标题并列（放进标题里会被省略号截掉）
     if (st) st.after(t);
   }

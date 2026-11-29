@@ -337,7 +337,7 @@ const aboutT = s => { s = Math.max(0, s); const d = Math.floor(s / 86400), h = M
 function claudeOldInner(qd) {
   if (!qd) return '<div class="sj-dim sj-qnone">读取中…</div>';
   if (qd.err) return `<div class="sj-qnone sj-qerr">${esc(qd.err)}</div>`;
-  const ws = (qd.windows || []).filter(w => w && w.key !== '5h');
+  const ws = (qd.windows || []).filter(Boolean);  // 11-29：用户要看 5 小时额度（原来 11-23 版去掉了 5h）
   if (!ws.length) return '<div class="sj-dim sj-qnone">暂无额度数据</div>';
   const now = Date.now() / 1000;
   return ws.map(w => {

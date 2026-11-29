@@ -571,7 +571,13 @@ def read_codex():
         p['thirdParty'] = urllib.parse.urlparse(cp[0]).hostname or ''  # 11-29：用第三方服务（只给域名，令牌不出这个模块）
     bal = codex_balance_out()
     if bal:
+        ws = bal.pop('windows', None)
         p['balance'] = bal  # 11-29：第三方服务余额（界面在“没有额度窗口”时显示它）
+        if ws and not p.get('ok'):  # 中转套餐有上限：当成 Codex 的额度窗口（参与最紧额度、用量预警）
+            p.update(ok=True, windows=ws, ts=bal.get('ts') or p.get('ts'), src='relay')
+            p.pop('unavailable', None)
+            if bal.get('plan'):
+                p['plan'] = bal['plan']
     return p
 
 
@@ -703,7 +709,43 @@ def parse_balance(d):
         return None
     unit = str(d.get('unit') or q.get('unit') or 'USD')
     act = d.get('is_active', d.get('isValid', True))
-    return {'remaining': rem, 'unit': unit[:12], 'active': act is not False}
+    out = {'remaining': rem, 'unit': unit[:12], 'active': act is not False}
+    sub = d.get('subscription') if isinstance(d.get('subscription'), dict) else None
+    if sub:
+        out.update(relay_subscription(sub))
+        if isinstance(d.get('planName'), str) and d['planName'].strip():
+            out['plan'] = d['planName'].strip()[:40]
+    return out
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def relay_subscription(sub):
+    """11-29：中转套餐（sub2api 一类的 subscription）：{daily,weekly,monthly}_{limit,usage}_usd、weekly_window_start。
+    有上限的周期出额度窗口（已用％、金额）；周窗口按 weekly_window_start + 7 天给重置时间，日、月没有周期起点就不给。
+    各周期的已用金额（没上限也有）作为中转平台统计的实际花费。"""
+    from datetime import datetime
+    ws, spent = [], {}
+    wk_start = None
+    try:
+        wk_start = int(datetime.fromisoformat(str(sub.get('weekly_window_start'))).timestamp() * 1000)
+    except Exception:
+        pass
+    for key, kind, label, reset in (('daily', 'day', '每天', None), ('weekly', 'week', '每周', wk_start and wk_start + 7 * 86400_000),
+                                    ('monthly', 'month', '每月', None)):
+        used, lim = _num(sub.get(f'{key}_usage_usd')), _num(sub.get(f'{key}_limit_usd'))
+        if used is not None:
+            spent[kind] = round(used, 4)
+        if lim and lim > 0 and used is not None:
+            w = {'id': 'relay_' + key, 'kind': kind if kind != 'day' else 'other', 'label': label,
+                 'usedPercent': clamp_percent(used / lim * 100), 'usedUsd': round(used, 2), 'limitUsd': round(lim, 2),
+                 'windowMins': {'day': 1440, 'week': WEEK_MINS, 'month': MONTH_MINS}[kind]}
+            if reset and reset > now_ms():
+                w['resetsAt'] = reset
+            ws.append(w)
+    return {'windows': sort_windows(ws), 'relaySpent': spent} if ws or spent else {}
 
 
 def tls_context():
@@ -742,7 +784,8 @@ def refresh_codex_balance():
         if b:
             out.update(b)
             log_balance(out)
-            out['spent'] = balance_spent(host, out.get('unit'))
+            rs = out.pop('relaySpent', None)
+            out['spent'] = dict(rs, src='relay') if rs else balance_spent(host, out.get('unit'))
         else:
             out['error'] = '返回里没有余额字段'
     except Exception as e:

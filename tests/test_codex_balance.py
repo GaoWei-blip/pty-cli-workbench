@@ -58,6 +58,23 @@ def main():
     check(QH.parse_balance({'balance': 7})['remaining'] == 7.0, 'balance 字段')
     check(QH.parse_balance({'foo': 1}) is None and QH.parse_balance([]) is None, '没有余额字段返回 None')
 
+    # 中转套餐（subscription）：有上限的周期出额度窗口；各周期已用金额是中转平台统计的实际花费
+    import time as _t
+    wk = _t.strftime('%Y-%m-%dT%H:%M:%S+00:00', _t.gmtime(_t.time() - 2 * 86400))
+    sub = {'remaining': 319.27, 'unit': 'USD', 'planName': '每月$500', 'isValid': True,
+           'subscription': {'daily_limit_usd': None, 'daily_usage_usd': 3.7, 'weekly_limit_usd': None, 'weekly_usage_usd': 68.29,
+                            'monthly_limit_usd': 500, 'monthly_usage_usd': 180.73, 'weekly_window_start': wk}}
+    b = QH.parse_balance(sub)
+    ws = b.get('windows') or []
+    check(len(ws) == 1 and ws[0]['id'] == 'relay_monthly' and ws[0]['kind'] == 'month' and abs(ws[0]['usedPercent'] - 36.146) < 0.01
+          and ws[0]['limitUsd'] == 500 and 'resetsAt' not in ws[0], '套餐：只有月有上限 → 一个“每月”窗口，没有周期起点就不给重置时间')
+    check(b['relaySpent'] == {'day': 3.7, 'week': 68.29, 'month': 180.73} and b['plan'] == '每月$500', '套餐：今天、本周、本月花费和套餐名')
+    sub['subscription']['weekly_limit_usd'] = 100
+    ws = QH.parse_balance(sub)['windows']
+    wkw = [w for w in ws if w['id'] == 'relay_weekly'][0]
+    check([w['kind'] for w in ws] == ['week', 'month'] and abs(wkw['resetsAt'] - (QH.now_ms() + 5 * 86400_000)) < 120_000,
+          '周有上限：出“每周”窗口，重置时间 = weekly_window_start + 7 天')
+
     # 请求：开关关着不查；开着请求 {base}/v1/usage（base 已带 /v1 不重复），带 Bearer
     seen = []
 

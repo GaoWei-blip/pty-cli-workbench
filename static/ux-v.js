@@ -110,8 +110,8 @@ const money = (v, unit) => { const n = +v; const t = isFinite(n) ? n.toFixed(Mat
 function quotaOf(k) {
   const p = VQ.map[k];
   if (!p) return null;
-  const b = p.balance;
-  if (b && !b.error && b.remaining != null) {
+  const b = p.balance, okW = p.ok && Array.isArray(p.windows) && p.windows.length;
+  if (b && !b.error && b.remaining != null && !okW) {
     const sp = b.spent || {};
     return {badge: money(b.remaining, b.unit), low: false,
             detail: `余额 ${money(b.remaining, b.unit)}` + (sp.week != null ? ` · 近 7 天实际扣费 ${money(sp.week, b.unit)}` : '')};
@@ -123,7 +123,14 @@ function quotaOf(k) {
     const r = toMs(w.resetsAt);
     return `${w.label || w.id} 剩 ${remOf(w)}%` + (r && r > now ? `，${leftText(r - now)}` : '');
   }).join('  ｜  ');  // 窗口名里本身带“·”，重置时间用逗号接、两个窗口用竖线分开
-  return {badge: remOf(t) + '%', low: remOf(t) <= 10, detail};
+  const sp = b && !b.error && b.spent && b.spent.src === 'relay' ? b.spent : null;  // 11-29：中转套餐：补上今天、本周花费
+  const extra = sp ? [['day', '今天'], ['week', '本周']].filter(([k]) => sp[k] != null).map(([k, n]) => `${n} ${money(sp[k], b.unit)}`).join(' · ') : '';
+  const amt = w => (w.limitUsd != null ? `（$${Math.round(+w.limitUsd - (+w.usedUsd || 0))} / $${+w.limitUsd}）` : '');
+  const detail2 = sorted.slice(0, 2).map(w => {
+    const r = toMs(w.resetsAt);
+    return `${w.label || w.id} 剩 ${remOf(w)}%${amt(w)}` + (r && r > now ? `，${leftText(r - now)}` : '');
+  }).join('  ｜  ') + (extra ? '  ｜  ' + extra : '');
+  return {badge: remOf(t) + '%', low: remOf(t) <= 10, detail: detail2 || detail};
 }
 function renderQuota() {
   const cur = S.cur ? curProv() : V.prov;

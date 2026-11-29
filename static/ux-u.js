@@ -238,9 +238,10 @@ function paceIcon(pace) {
   const [label, ic] = PACE[pace];
   return `<span class="uu-pace" data-pace="${pace}" role="img" aria-label="${esc(label)}" data-uutip="${esc(label)}">${ic}</span>`;
 }
+const usdAmt = w => (w.limitUsd != null ? ` · $${(+w.usedUsd || 0).toFixed(2)} / $${+w.limitUsd}` : '');  // 11-29：中转套餐窗口带金额
 function windowRow(w, now) {
   const rem = remainingPercent(w), tl = paceRemainingPercent(w, now), pace = paceOf(w, now), rin = formatResetsIn(w, now);
-  const r = resetMillis(w), at = r ? formatUpcoming(r, now) : null, label = String(w.label || w.id || '');
+  const r = resetMillis(w), at = r ? formatUpcoming(r, now) : null, label = String(w.label || w.id || '') + usdAmt(w);
   const summary = tl === null ? (rin ? `${label}：剩余 ${rem}%，${rin}` : `${label}：剩余 ${rem}%`)
     : rin ? `${label}：剩余 ${rem}%，窗口剩余 ${tl}%，${rin}` : `${label}：剩余 ${rem}%，窗口剩余 ${tl}%`;
   const tip = [tl !== null ? `剩余 ${rem}% · 窗口剩余 ${tl}%` : `剩余 ${rem}%`, tl !== null ? '竖线表示匀速消耗时的位置。' : '',
@@ -266,11 +267,14 @@ function balHtml(p) {
     if (b.error) return `<div class="uu-bal err"><span class="l">余额查询失败</span><span class="m">${esc(host)} · ${esc(b.error)}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>`;
     // 11-29：按余额变化算的实际扣费（只能从开始记录起算）
     const sp = b.spent || {}, md = t => { const d = new Date(t); return `${d.getMonth() + 1}-${d.getDate()}`; };
-    const spent = sp.week != null
+    const relaySp = sp.src === 'relay'
+      ? `<div class="uu-bal-sp">实际花费：${[['day', '今天'], ['week', '本周'], ['month', '本月']].filter(([k]) => sp[k] != null)
+          .map(([k, t]) => `${t} <b>${esc(money(sp[k], b.unit))}</b>`).join(' · ')}<span class="m">中转平台统计</span></div>` : '';
+    const spent = relaySp || (sp.week != null
       ? `<div class="uu-bal-sp">实际扣费：近 24 小时 <b>${esc(money(sp.day, b.unit))}</b> · 近 7 天 <b>${esc(money(sp.week, b.unit))}</b>` +
         `<span class="m">按余额变化算，${esc(md(sp.since))} 起有记录；充值不计入</span></div>`
-      : '<div class="uu-bal-sp"><span class="m">实际扣费：从现在开始记录余额，过一阵子才有数字</span></div>';
-    return `<div class="uu-bal"><span class="l">余额</span><b>${esc(money(b.remaining, b.unit))}</b>${b.active ? '' : '<span class="uu-bal-x">账户未启用</span>'}` +
+      : '<div class="uu-bal-sp"><span class="m">实际扣费：从现在开始记录余额，过一阵子才有数字</span></div>');
+    return `<div class="uu-bal"><span class="l">${b.plan ? esc(b.plan) + ' · 剩余' : '余额'}</span><b>${esc(money(b.remaining, b.unit))}</b>${b.active ? '' : '<span class="uu-bal-x">账户未启用</span>'}` +
       `<span class="m">${esc(host)}${b.ts ? ' · 更新于 ' + hm(b.ts) : ''}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>` + spent;
   }
   if (p.thirdParty && p.unavailable && p.unavailable.reason === 'unsupported')
@@ -304,12 +308,13 @@ function qcard(p, now) {
     (plan ? `<span class="uu-plan" data-uutip="套餐">${esc(plan.charAt(0).toUpperCase() + plan.slice(1))}</span>` : '') +
     `<span class="grow"></span><span class="uu-qm">${meta.join('')}</span></div>`;
   if (p.viaProxy) h += '<div class="uu-proxy">账号额度，和实际用量可能不符</div>';
-  if (off) h += `<div class="uu-why">${esc(whyText(p))}</div>` + balHtml(p);
+  if (off) h += `<div class="uu-why">${esc(whyText(p))}</div>`;
   else if (!ws.length) h += '<div class="uu-why">没有报告限额。</div>';
   // T3 ComposerUsageLimits：某个窗口用完时，“{provider} 用量已用完 · {time} 重置”
   const out = !off && ws.find(w => remainingPercent(w) <= 0 && (resetMillis(w) || 0) > now);
   if (out) h += `<div class="uu-out">${esc(plabel(id, p.label))} 用量已用完 · ${esc(formatUpcoming(resetMillis(out), now))} 重置</div>`;
   if (ws.length) h += `<div class="uu-ws">${ws.map(w => windowRow(w, now)).join('')}</div>`;
+  h += balHtml(p);  // 11-29：中转余额、套餐花费（有没有额度窗口都显示）
   const ex = [];
   const cr = p.credits;
   if (cr && typeof cr === 'object') {
@@ -376,7 +381,7 @@ function oldRow(w, now) {
   const lvl = used >= 95 ? 'red' : (hr !== null && hr < 0) || used >= 80 ? 'amber' : 'ok';
   const r = resetMillis(w), reset = r && r > now ? aboutT((r - now) / 1000) + '后重置' : '';
   const room = hr === null ? '' : hr >= 0 ? `余裕 ${hr}` : '<span class="no">无余裕</span>';
-  const label = String(w.label || w.id || '');
+  const label = String(w.label || w.id || '') + usdAmt(w);
   return `<div class="sj-q ${lvl}" data-k="${esc(w.id || label)}"><span class="sj-qn" title="${esc(label)}">${esc(label)}</span><span class="sj-qbar"><i style="width:${rem}%"></i></span>` +
     `<b class="sj-qu">剩余 ${rem}%</b><span class="sj-qm">${[reset ? esc(reset) : '', room].filter(Boolean).join(' · ')}</span></div>`;
 }
@@ -391,9 +396,9 @@ function oldQcard(p, now) {
   let h = `<div class="sj-qcard uu-qold${wide ? ' uu-qwide' : ''}" data-p="${esc(id)}"><div class="sj-qh">${esc(plabel(id, p.label))}` +
     (plan ? `<em class="uu-qplan">${esc(plan.charAt(0).toUpperCase() + plan.slice(1))}</em>` : '') +
     `<span${(off && ws.length) || p.stale ? ' class="stale"' : ''}>${esc(upd)}</span></div>`;
-  if (off) h += `<div class="sj-qnone sj-qerr">${esc(whyText(p))}</div>` + balHtml(p);
+  if (off) h += `<div class="sj-qnone sj-qerr">${esc(whyText(p))}</div>`;
   else if (!ws.length) h += '<div class="sj-dim sj-qnone">没有报告限额。</div>';
-  h += ws.map(w => oldRow(w, now)).join('');
+  h += ws.map(w => oldRow(w, now)).join('') + balHtml(p);
   const ex = [];
   if (p.viaProxy) ex.push('账号额度，和实际用量可能不符');
   const cr = p.credits;

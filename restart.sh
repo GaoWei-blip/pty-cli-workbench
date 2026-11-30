@@ -20,10 +20,15 @@ if [ "$1" = "--idle" ]; then
 fi
 "$PY" -I "$DIR/restart_when_idle.py" --server-now
 echo "正在重启后台服务（旧进程 ${OLD}）…"
-LOG="$DIR/.run/restart_when_idle.log"; said=""
+LOG="$DIR/.run/restart_when_idle.log"; said=""; gone=0
 for _ in $(seq 1 600); do
   NEW="$(pid_of)"
   if [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; then echo "已重启：新进程 ${NEW}"; exit 0; fi
+  # 旧服务结束后新服务通常由工作台 App 的看护拉起（每 20 秒）；App 没开时没人拉，等 20 秒还没有就自己启动
+  if [ -z "$NEW" ]; then
+    gone=$((gone + 1))
+    if [ "$gone" -ge 20 ]; then echo "工作台 App 没把新服务拉起来，直接启动"; "$DIR/start.sh" --server; gone=-30; fi
+  fi
   if [ -z "$said" ] && tail -1 "$LOG" 2>/dev/null | grep -q "等 Codex / Antigravity"; then
     echo "有 Codex / Antigravity 对话正在回复，等它们空闲后再换（Ctrl+C 不影响，重启会在后台继续）"; said=1
   fi

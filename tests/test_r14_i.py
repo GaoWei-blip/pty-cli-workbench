@@ -329,13 +329,18 @@ def test_models_prefs():
         r = S.api_prefs({'set': {'defaults': {'model': 'claude-sonnet-5-5', 'fast': True, 'mode': 'plan mode'}, 'defaultCwd': '/tmp/x/',
                                  'extraModels': ['claude-x-1', 'claude-x-1', ' claude-x-2 ']}})['prefs']
         check(r == {'defaults': {'model': 'claude-sonnet-5-5', 'effort': None, 'mode': 'plan mode', 'fast': True}, 'defaultCwd': '/tmp/x',
-                    'extraModels': ['claude-x-1', 'claude-x-2']}, f'prefs：合并保存（{r}）')
+                    'extraModels': ['claude-x-1', 'claude-x-2'], 'provModes': {'codex': None, 'agy': None}}, f'prefs：合并保存（{r}）')
         check(S.load_conf().get('prefs', {}).get('defaults', {}).get('model') == 'claude-sonnet-5-5', 'prefs：存在 config.json 的 prefs 下')
         ml = S.model_list()
         check(ml['defaultId'] == 'claude-sonnet-5-5' and [x['id'] for x in ml['list']][-2:] == ['claude-x-1', 'claude-x-2'],
               '默认模型：prefs.defaults.model 优先；extraModels 进“更多”')
         check(S.pref_defaults() == {'model': 'claude-sonnet-5-5', 'mode': 'plan mode', 'fast': True}, 'prefs：转成对话选项')
-        for bad in ({'defaults': {'effort': 'turbo'}}, {'defaults': {'mode': 'yolo'}}, {'defaultCwd': 'rel/path'}, {'extraModels': ['a b']}):
+        r = S.api_prefs({'set': {'provModes': {'codex': 'auto', 'agy': 'accept-edits'}}})['prefs']
+        check(r['provModes'] == {'codex': 'auto', 'agy': 'accept-edits'} and r['defaults']['mode'] == 'plan mode', 'prefs：Codex、Antigravity 默认权限单独保存，不动 Claude 的')
+        r = S.api_prefs({'set': {'provModes': {'agy': 'default'}}})['prefs']
+        check(r['provModes'] == {'codex': 'auto', 'agy': None}, 'prefs：只改一家；选 default 清空')
+        for bad in ({'defaults': {'effort': 'turbo'}}, {'defaults': {'mode': 'yolo'}}, {'defaultCwd': 'rel/path'}, {'extraModels': ['a b']},
+                    {'provModes': {'claude': 'auto'}}, {'provModes': {'codex': 'a b'}}):
             try:
                 S.api_prefs({'set': bad})
                 check(False, f'prefs 校验：{bad} 应报错')

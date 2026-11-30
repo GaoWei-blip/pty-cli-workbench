@@ -530,6 +530,10 @@ def api_prov_new(b):
     sid = str(uuid.uuid4())
     c = PConv(sid, prov, cwd)
     opts = {k: v for k, v in (b.get('opts') or {}).items() if k in ('model', 'effort', 'mode') and isinstance(v, str) and v}
+    if 'mode' not in opts:  # 没指定权限：用设置里这一家的默认权限（prefs.provModes）；明确选了 default 的不动
+        pm = pref_mode(prov)
+        if pm:
+            opts['mode'] = pm
     c.meta['opts'] = opts
     CONVS[sid] = c
     log('新建对话', LABEL[prov], sid[:8], cwd)
@@ -682,13 +686,23 @@ def api_prov_status(b):
     return {'provs': out}
 
 
+def pref_mode(prov):
+    """设置里给这一家新对话选的默认权限（prefs.provModes），没设置为空串。"""
+    try:
+        return (NS['load_prefs']().get('provModes') or {}).get(prov) or ''
+    except Exception:
+        return ''
+
+
 def api_prov_models(b):
     prov = str(b.get('prov') or '')
     a = ADAPTERS.get(prov)
     if not a:
         raise ValueError('没有这个提供方')
     c = CONVS.get(b.get('sid') or '')
-    return a.models(c, refresh=bool(b.get('refresh')))
+    out = dict(a.models(c, refresh=bool(b.get('refresh'))))
+    out['prefMode'] = pref_mode(prov)  # 首页还没选权限时显示它（新建时后端也按它套用）
+    return out
 
 
 def busy_list():

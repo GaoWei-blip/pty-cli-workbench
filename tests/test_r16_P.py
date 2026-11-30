@@ -864,10 +864,42 @@ def t_fix8_search_restart():
         PV.ORIG['restart-service'] = orig
 
 
+def t_pref_mode():
+    """Codex、Antigravity 新对话的默认权限（prefs.provModes）：没指定权限时套用，明确选了的（包括 default）不动；prov-models 带 prefMode。"""
+    def fake(base):
+        class A(base):
+            def status(self):
+                return {'installed': True}
+
+            def models(self, c=None, refresh=False):
+                return {'models': [], 'modes': [], 'defaultMode': 'default'}
+        return A()
+    olds = {'codex': swap('codex', fake(PC.CodexAdapter)), 'agy': swap('agy', fake(PA.AcpAdapter))}
+    try:
+        S.api_prefs({'set': {'provModes': {'codex': 'auto', 'agy': 'auto'}}})
+        sids = []
+        for prov, opts, want in (('codex', {}, 'auto'), ('agy', {'model': 'm1'}, 'auto'), ('codex', {'mode': 'default'}, 'default'),
+                                 ('agy', {'mode': 'plan'}, 'plan')):
+            d = PV.api_prov_new({'prov': prov, 'cwd': PROJ, 'opts': opts})
+            sids.append(d['sid'])
+            check(PV.CONVS[d['sid']].meta['opts'].get('mode') == want, f'新建 {prov}（{opts}）：权限 {want}')
+        check(PV.api_prov_models({'prov': 'codex'})['prefMode'] == 'auto', 'prov-models 带设置里的默认权限')
+        S.api_prefs({'set': {'provModes': {'codex': None, 'agy': None}}})
+        d = PV.api_prov_new({'prov': 'codex', 'cwd': PROJ, 'opts': {}})
+        sids.append(d['sid'])
+        check('mode' not in PV.CONVS[d['sid']].meta['opts'] and PV.api_prov_models({'prov': 'codex'})['prefMode'] == '',
+              '没设置默认权限：不指定，按各家自己的默认')
+        for sid in sids:
+            PV.CONVS.pop(sid, None)
+    finally:
+        for p, a in olds.items():
+            swap(p, a)
+
+
 def main():
     for f in (t_redline, t_record, t_scan, t_projects, t_wrappers, t_codex_events, t_codex_approval, t_codex_quota, t_acp, t_diff, t_restart_when_idle,
               t_fix1_stop_while_connecting, t_fix2_outbuf, t_fix3_acp_tools, t_fix4_stuck_busy, t_fix5_rwi_conservative, t_fix6_unsent,
-              t_fix7_live_and_lazy, t_fix8_search_restart):
+              t_fix7_live_and_lazy, t_fix8_search_restart, t_pref_mode):
         try:
             f()
         except Exception as e:

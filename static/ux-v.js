@@ -241,11 +241,12 @@ function effortsFor(md, mid) {
 }
 /* 正在用的：Codex 没选就是“默认”（按 config.toml）；Antigravity 的选项是会话自己的状态，没选就显示它当前的值 */
 function live() { return (S.cur && S.runner && S.runner.pvcur) || {}; }
+/* 首页没选权限：显示设置里这一家的默认权限（prov-models 的 prefMode，新建时后端按它套用） */
 function shown(md) {
-  const p = curProv(), o = curOpts(), lv = live();
-  if (p === 'codex') return {model: o.model || '', effort: o.effort || '', mode: o.mode || 'default', runModel: lv.model || (md && md.cfgModel) || ''};
+  const p = curProv(), o = curOpts(), lv = live(), pm = (!S.cur && md && md.prefMode) || '';
+  if (p === 'codex') return {model: o.model || '', effort: o.effort || '', mode: o.mode || pm || 'default', runModel: lv.model || (md && md.cfgModel) || ''};
   return {model: o.model || lv.model || (md && md.defaultModel) || '', effort: o.effort || lv.effort || (md && md.defaultEffort) || '',
-    mode: o.mode || lv.mode || (md && md.defaultMode) || 'default', runModel: ''};
+    mode: o.mode || pm || lv.mode || (md && md.defaultMode) || 'default', runModel: ''};
 }
 function renderPills() {
   if (!isPv()) return;
@@ -539,5 +540,11 @@ new MutationObserver(() => { const h = body.classList.contains('h-home') && !S.c
   .observe(body, {attributes: true, attributeFilter: ['class']});
 syncBody();
 provStatus().then(renderHint);
+addEventListener('cwb:pref', e => {  // 设置里改了 Codex、Antigravity 的默认权限：首页药丸跟着变
+  if (!(e.detail && e.detail.key === 'prefs')) return;
+  const pm = (e.detail.value && e.detail.value.provModes) || {};
+  for (const p of ['codex', 'agy']) if (V.models[p]) V.models[p] = Object.assign({}, V.models[p], {prefMode: pm[p] || ''});
+  renderPills();
+});
 C.pv = {state: V, provOf, curProv, pick: pickProv, models: provModels, status: provStatus, sync: syncBody};
 })();

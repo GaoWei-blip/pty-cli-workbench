@@ -1426,6 +1426,82 @@ def shot_out(out):
     return out
 
 
+# 11-29：原生 App 截不了时（没开 App、只在浏览器里开了界面、App 没响应、超时）改用本机无头 Chrome 截首屏。
+# 每次用新建的临时配置目录（截完删掉）；用 --timeout 定加载时长（--virtual-time-budget 遇到页面里的事件流会一直等）。
+CHROME_CANDIDATES = (
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+)
+CHROME_LOAD_MS = int(os.environ.get('CWB_SHOT_LOAD_MS') or 8000)
+CHROME_TIMEOUT = 25
+
+
+def chrome_bin():
+    env = os.environ.get('CWB_CHROME')
+    if env and os.path.isfile(env) and os.access(env, os.X_OK):
+        return env
+    for p in CHROME_CANDIDATES:
+        full = os.path.expanduser('~' + p) if not os.path.exists(p) else p
+        for c in (p, full):
+            if os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+    for name in ('google-chrome', 'chromium', 'chromium-browser'):
+        c = shutil.which(name)
+        if c:
+            return c
+    return None
+
+
+def headless_shot(url, w, h, out):
+    """无头 Chrome 截首屏到 out；返回 (宽, 高, 字节数)，失败抛 ValueError（说明原因）。"""
+    exe = chrome_bin()
+    if not exe:
+        raise ValueError('本机没有 Chrome / Chromium / Edge / Brave（可用 CWB_CHROME 指定）')
+    import tempfile
+    prof = tempfile.mkdtemp(prefix='cwb-shot-')
+    tmp = out + '.part.png'
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        argv = [exe, '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars',
+                '--mute-audio', f'--user-data-dir={prof}', f'--window-size={w},{h}', f'--timeout={CHROME_LOAD_MS}',
+                f'--screenshot={tmp}', url]
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            p.wait(CHROME_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if p.poll() is None:  # 截完（或超时）还没退出的整组收掉
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                    p.wait(3)
+                except Exception:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+        try:
+            with open(tmp, 'rb') as f:
+                data = f.read()
+        except OSError:
+            raise ValueError(f'无头浏览器 {CHROME_TIMEOUT} 秒内没截出图')
+        size = png_size(data)
+        if not size:
+            raise ValueError('无头浏览器返回的不是 PNG')
+        os.replace(tmp, out)
+        return size[0], size[1], len(data)
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)  # 只删这次新建的临时配置目录
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def png_size(data):
     if len(data) < 24 or data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
         return None
@@ -1442,9 +1518,23 @@ def api_ui_shot(b):
     if not (320 <= w <= 3840 and 240 <= h <= 4000):
         raise ValueError('尺寸超出范围：宽 320～3840，高 240～4000')
     out = shot_out(b.get('out'))
+    try:
+        return native_shot(sid, url, w, h, out)
+    except ValueError as e:
+        native_err = str(e)
+    try:  # 11-29：原生 App 截不了就用无头 Chrome
+        sw, shh, n = headless_shot(url, w, h, out)
+    except ValueError as e2:
+        raise ValueError(f'{native_err}；改用无头浏览器也失败：{e2}')
+    NS['log']('截图：原生 App 没截成，改用无头浏览器', native_err)
+    return {'path': out, 'w': sw, 'h': shh, 'bytes': n, 'via': 'headless'}
+
+
+def native_shot(sid, url, w, h, out):
+    """原生 App（离屏 WKWebView）截图；截不了抛 ValueError。"""
     bus = NS['BUS']
     if not bus.clients:
-        raise ValueError('工作台窗口没有打开：截图需要打开 Claude 工作台 App')
+        raise ValueError('工作台窗口没有打开')
     sh_id = secrets.token_hex(8)
     rec = {'ack': threading.Event(), 'done': threading.Event(), 'acked': False, 'png': '', 'err': ''}
     with UI_LOCK:

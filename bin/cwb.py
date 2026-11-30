@@ -110,7 +110,7 @@ def main(argv):
                 die('尺寸格式是 宽x高，例如 1280x800', 2)
             w, h = int(m.group(1)), int(m.group(2))
         out = os.path.abspath(os.path.expanduser(opt['--out'])) if opt.get('--out') else ''
-        d = call(port, token, 'ui-shot', dict(base, url=url, w=w, h=h, out=out), 45)
+        d = call(port, token, 'ui-shot', dict(base, url=url, w=w, h=h, out=out), 75)  # 原生 App 最多 30 秒，不行再用无头浏览器
         print(d['path'])
 
 

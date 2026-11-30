@@ -27,6 +27,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -985,6 +986,8 @@ def setup(ns):
     API['restart-service'] = restart_service
     API.update({'prov-new': api_prov_new, 'prov-status': api_prov_status, 'prov-models': api_prov_models,
                 'prov-busy': api_prov_busy, 'prov-quota': api_prov_quota})
+    import agy_acct  # 11-30：Antigravity 账号（显示当前账号、切换账号）
+    agy_acct.setup(ns, sys.modules[__name__])
     # 启动顺序：main() 先 load_marks() 再 adopt_all()。中断标记要在读出 MARKS 之后补，所以包在 load_marks 后面
     orig_lm = ns['load_marks']
 

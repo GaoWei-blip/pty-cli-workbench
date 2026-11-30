@@ -1294,16 +1294,20 @@ def check_alerts(ps=None, now=None):
     ps = ps if ps is not None else [with_pace(_load(pid), now) for pid in PIDS]
     sent = read_json(alerts_path()) or {}
     sent = {k: v for k, v in sent.items() if isinstance(v, (int, float)) and (v == 0 or v > now - 86400000)}
-    out = []
+    out, changed = [], False
     for p in ps:
         for w in _live_windows(p, now):
             used = float(w.get('usedPercent') or 0)
             left = 100 - used
             fast = w.get('pace') == 'fast' or pace_of(w, now) == 'fast'
-            if not (used >= ALERT_USED or (fast and left < ALERT_FAST_LEFT)):
-                continue
             r = w.get('resetsAt') or 0
             key = f"{p['id']}:{w.get('id')}:{r // 60000 if r else 'na'}"
+            if not (used >= ALERT_USED or (fast and left < ALERT_FAST_LEFT)):
+                # 11-30：没有重置时间的窗口（如中转套餐的“每月”）键里没有周期，提醒过一次就永远不再提醒；
+                # 用量回到提醒线以下说明已经重置过了，清掉记录，下个周期再超线还会提醒
+                if not r and sent.pop(key, None) is not None:
+                    changed = True
+                continue
             if key in sent:
                 continue
             sent[key] = r or 0
@@ -1313,7 +1317,7 @@ def check_alerts(ps=None, now=None):
             if used < ALERT_USED:
                 text += '（用得偏快）'
             out.append({'type': 'notify', 'title': '额度提醒', 'text': text, 'sid': ''})
-    if out:
+    if out or changed:
         write_json(alerts_path(), sent)
         for ev in out:
             try:

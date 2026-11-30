@@ -38,8 +38,9 @@ def main():
     js = open(os.path.join(ROOT, 'static', 'ux-u.js'), encoding='utf-8').read()
     check("el.id = 'uuStrip'" not in js and 'stripLoad' not in js and 'stripRender' not in js and "getElementById('uuStrip'); if (old) old.remove()" in js,
           '前端：侧栏不再创建额度小条 #uuStrip，已有的移除，没有为它做的启动和定时读取')
-    check("w.key !== '5h'" in js and '剩余 ${Math.round(rem)}%' in js and 'width:${rem}%' in js and 'class="sj-qcard uu-qold"' in js,
-          '前端：Claude 卡用第十四轮老额度卡的写法，去掉 5 小时，条宽＝剩余，右侧“剩余 X%”')
+    # 11-29 用户要求：Claude 卡也显示 5 小时窗口（不再过滤 5h）
+    check("w.key !== '5h'" not in js and '剩余 ${Math.round(rem)}%' in js and 'width:${rem}%' in js and 'class="sj-qcard uu-qold"' in js,
+          '前端：Claude 卡用第十四轮老额度卡的写法，含 5 小时，条宽＝剩余，右侧“剩余 X%”')
     import usage as US
     check(US.CACHE_VER == 2 and S.USAGE.__class__ is US.Usage and S.USAGE.mark == US.WB_MARK,
           'server 的 USAGE 还是原来的实例和参数（只算工作台、缓存版本不变，上线不重扫）')

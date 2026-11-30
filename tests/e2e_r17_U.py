@@ -217,7 +217,7 @@ if (ids.includes('claude')) {  // 11-23：Claude 是第十四轮老额度卡：�
   const lg = CWB.uu.quota.legacy, card = document.querySelector('.uu-qold[data-p="claude"]');
   if (!card) out.push('claude：没有老额度卡');
   else if (lg && !lg.err) {
-    const ws = (lg.windows || []).filter(w => w.key !== '5h'), rows = card.querySelectorAll('.sj-q');
+    const ws = (lg.windows || []).filter(Boolean), rows = card.querySelectorAll('.sj-q');  // 11-29：Claude 卡也显示 5 小时
     if (card.querySelector('.sj-q[data-k="5h"]')) out.push('claude：不该有 5 小时');
     if (rows.length !== ws.length) out.push(`claude：窗口条数 ${rows.length} ≠ ${ws.length}`);
     ws.forEach((w, i) => { const row = rows[i]; if (!row) return; const rem = 100 - Math.max(0, Math.min(100, +w.used || 0));
@@ -404,12 +404,12 @@ def ui_checks(base_url, token, shots=None):
             w: rows.map(r => r.querySelector('.sj-qbar i').style.width), lvl: rows.map(r => r.className.replace('sj-q ', '')), m: rows.map(r => r.querySelector('.sj-qm').textContent),
             newcard: !!document.querySelector('.uu-qc[data-p=claude]')};""")
         check(r.get('h') == 'Claude' and r.get('upd', '').startswith('更新于 ') and not r.get('newcard'), f'Claude 卡恢复第十四轮老样式，标题“Claude”，右侧“更新于 hh:mm”（{r.get("h")}，{r.get("upd")}）')
-        check(r.get('ks') == ['7d', 'Fable'] and r.get('lbl') == ['7 天', 'Fable'], f'Claude 卡去掉 5 小时，标签沿用老卡（{r.get("lbl")}）')
-        check(r.get('u') == ['剩余 18%', '剩余 4%'] and r.get('w') == ['18%', '4%'], f'进度条显示剩余：条宽＝100−已用，右侧“剩余 X%”（{r.get("u")}，{r.get("w")}）')
-        check(r.get('lvl') == ['amber', 'red'] and r.get('m') == ['约 3 天后重置 · 无余裕', '约 3 天后重置 · 余裕 4'], f'颜色分档、重置时间和余裕照老卡（{r.get("lvl")}，{r.get("m")}）')
+        check(r.get('ks') == ['5h', '7d', 'Fable'] and r.get('lbl') == ['5 小时', '7 天', 'Fable'], f'Claude 卡含 5 小时（11-29），标签沿用老卡（{r.get("lbl")}）')
+        check(r.get('u') == ['剩余 70%', '剩余 18%', '剩余 4%'] and r.get('w') == ['70%', '18%', '4%'], f'进度条显示剩余：条宽＝100−已用，右侧“剩余 X%”（{r.get("u")}，{r.get("w")}）')
+        check(r.get('lvl') == ['ok', 'amber', 'red'] and r.get('m') == ['约 1 小时后重置 · 余裕 50', '约 3 天后重置 · 无余裕', '约 3 天后重置 · 余裕 4'], f'颜色分档、重置时间和余裕照老卡（{r.get("lvl")}，{r.get("m")}）')
         r = ev("""const f = window.__uuMk(); window.__uuOnEv({type: 'quota', providers: [f.claude, f.codex, f.agy], tightest: f.tightest});
           return document.querySelectorAll('.uu-qold[data-p=claude] .sj-q').length;""")
-        check(r == 2, f'quota 事件不带老字段：Claude 卡沿用上次读到的（{r} 条）')
+        check(r == 3, f'quota 事件不带老字段：Claude 卡沿用上次读到的（{r} 条）')
         r = ev("""const c = s => document.querySelector(s), t = s => (c(s) || {}).textContent || '';
           const w5 = c('.uu-qc[data-p=agy] .uu-w[data-w="5h"]');
           return {rem: t('.uu-qc[data-p=agy] .uu-w[data-w="5h"] .uu-left'), reset: w5.querySelector('.uu-reset').textContent,

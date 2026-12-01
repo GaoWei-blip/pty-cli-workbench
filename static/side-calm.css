@@ -18,3 +18,13 @@
 
 /* 5. 行尾未读小圆点再小一点（主要提醒交给顶部“待处理”） */
 #projects .srow .ux-unread{width:5px;height:5px}
+
+/* 6. 11-30：项目和对话拉开层级（原来对话标题比项目名还靠左、字号颜色几乎一样，看着像同一级）
+   - 对话再往里缩：标题起点落在项目名之后，树线仍在文件夹图标下
+   - 对话标题小一号、颜色浅一档；悬停、当前对话恢复深色
+   - 项目名保持深色加粗；展开的组之间多留点空 */
+#projects .slist{padding-left:12px}
+#projects .slist>.srow{min-height:32px;font-size:13px;color:var(--fg2)}
+#projects .slist>.srow:hover,#projects .slist>.srow.active{color:var(--strong)}
+#projects .proj.open>.prow .pname{font-weight:600;color:var(--strong)}
+#projects .proj.open{margin-bottom:12px}

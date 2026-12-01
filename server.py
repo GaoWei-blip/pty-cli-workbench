@@ -6090,7 +6090,7 @@ import usage_p as UP; UP.setup(globals())  # 第十七轮 U：用量含终端和
 import collab as CB; CB.setup(globals())  # 第十七轮 M：多智能体协作（委派子任务，移植自 T3 Code），见 collab.py
 
 CTYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-          '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'}
+          '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2'}  # woff2：KaTeX 字体
 
 
 class Handler(BaseHTTPRequestHandler):

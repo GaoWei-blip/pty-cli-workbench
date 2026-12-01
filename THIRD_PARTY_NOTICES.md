@@ -39,6 +39,7 @@ This project incorporates or ports portions of the following open-source softwar
 - **DOMPurify** (3.1.6) — Apache-2.0 / MPL-2.0
 - **highlight.js** — BSD-3-Clause
 - **qrcode-generator** (1.4.4) — MIT License
+- **KaTeX** (0.16.11) — MIT License (`static/vendor/katex/`: `katex.min.js`, `katex.min.css`, WOFF2 fonts; license text in `static/vendor/katex/LICENSE`)
 
 ## 4. Python Dependency
 - **pyte** (and `wcwidth`) — LGPL-3.0 / MIT (installed via `requirements.txt`, not vendored in this repository).

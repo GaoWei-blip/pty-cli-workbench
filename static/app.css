@@ -449,3 +449,9 @@ body.rp #top .btn.small{padding:2px 9px}
 body:not(.turn-live) .runlbl .r1{display:none}
 body:not(.turn-live) .runlbl .r2{display:inline}
 body:not(.turn-live) .it.tool.run:before,.it.tool.end:before{background:#7a7a7e;animation:none}
+
+/* 12-01：公式（KaTeX）。独立公式单独一行、太宽时横向滚动，不撑破对话栏；排不出来时原样显示成代码 */
+.md .math-block{display:block;overflow-x:auto;overflow-y:hidden;margin:.6em 0;padding:2px 0;text-align:center}
+.md .math-block .katex-display{margin:0}
+.md .katex{font-size:1.08em}
+.md code.math-raw{white-space:pre-wrap}

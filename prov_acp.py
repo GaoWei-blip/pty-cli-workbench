@@ -37,6 +37,9 @@ KIND_NAME = {'execute': 'Bash', 'read': 'Read', 'edit': 'Edit', 'delete': '删�
 # 不调 ACP authenticate：agy 的 oauth-personal 会走它自己的浏览器登录（T3 AntigravityDriver 的注释），网络抖一下就弹浏览器不合适。
 GOOGLE = ('oauth2.googleapis.com', 443)
 AUTH_RETRIES = 2
+CANCEL_WAIT_STEP = float(os.environ.get('CWB_AGY_CANCEL_STEP') or 1)  # 对方还在取消上一轮时，隔这么久重发一次（测试可调短）
+CANCEL_WAITS = 60
+TURN_UPDATES = ('agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'notice')
 NET_WAIT = float(os.environ.get('CWB_AGY_NET_WAIT') or 45)   # 最多等这么久网络恢复（测试可调短）
 NET_HINT = '连不上 Google（oauth2.googleapis.com），Antigravity 没法刷新登录。等网络或代理恢复后再发一次就行，不用去终端。'
 AUTH_HINT = '登录 Antigravity 没成功（已自动重试，网络是通的，多半是登录过期了）：在终端运行 agy，按提示用 Google 登录后再回来。'
@@ -316,7 +319,7 @@ class AcpAdapter(core.Adapter):
                 'mode': self.cur_cfg(c, 'mode') or pv.get('mode') or ''}
 
     def caps(self, c):
-        return {'image': bool(self.cache.get('image', True)), 'steer': False, 'denyMsg': True}
+        return {'image': bool(self.cache.get('image', True)), 'steer': True, 'mergeQueue': True, 'denyMsg': True}
 
     def models(self, c=None, refresh=False):
         config = (getattr(c, 'pv', {}) or {}).get('config') if c else None
@@ -399,86 +402,145 @@ class AcpAdapter(core.Adapter):
         return st
 
     # ---------------------------------------------------------------- 一轮
-    def send(self, c, text, images):
-        rpc = self.start_proc()
-        self.apply_opts(c)
+    # 12-01：实测 agy 1.5.17（见提交说明）——
+    # - 一轮进行中再发 session/prompt＝插话：旧的那个 prompt 立刻回 end_turn（带它那段用量），之后的工具、授权、回复都算在新 prompt 上，
+    #   做完才返回。所以工作台这边一轮可以有好几个 prompt 在途（pv['out']），全部返回才算这一轮结束，结果看最后发出的那个。
+    # - session/cancel 还没处理完时发的 prompt 会被拒（-32603 "the running prompt is being cancelled"）：等一下再发。
+    # - session/update 不会晚于对应 prompt 的返回；所以兜底强制结束后、旧 prompt 返回前收到的内容都是旧一轮的（pv['zombie']），丢掉。
+    def mk_prompt(self, text, images):
         prompt = [{'type': 'text', 'text': text}] if text else []
         for p in images:
             try:
                 prompt.append({'type': 'image', 'data': core.b64file(p), 'mimeType': core.mime_of(p)})
             except OSError:
                 pass
+        return prompt
+
+    def send(self, c, text, images):
+        rpc = self.start_proc()
+        self.apply_opts(c)
+        prompt = self.mk_prompt(text, images)
         pv = c.pv
         # 复核修复 1：user_int（停止）在占住这一轮时（PConv.claim）重置，这里不能再清，否则连接期间点的停止会被冲掉
-        pv.update(msg=None, thought=None, plan_item=None, gen=pv.get('gen', 0) + 1)
+        pv.update(msg=None, thought=None, plan_item=None, gen=pv.get('gen', 0) + 1, out=1, pk=1, res=None, rpk=0, cancelled=False, err=None)
         gen = pv['gen']
-        sid_n = c.meta['native']
         if c.stop_req:  # 连接期间已经点了停止：不发出，这一轮按“已中断”结束
+            pv['out'] = 0
             c.end_turn('interrupted', why='user')
             return
+        threading.Thread(target=self.run_first, args=(c, rpc, gen, prompt), daemon=True).start()
+        self.touch()
 
-        def run():
-            tries = 0
-            while True:
-                with c.lock:  # 和 interrupt 对齐：要么这里先看到停止不发，要么 interrupt 看到 prompting 去发 session/cancel
-                    if c.stop_req:
-                        stopped = True
-                    else:
-                        stopped = False
-                        pv['prompting'] = True
-                if stopped:
-                    c.end_turn('interrupted', why='user')
-                    return
-                try:
-                    res = rpc.request('session/prompt', {'sessionId': sid_n, 'prompt': prompt}, 6 * 3600) or {}
-                    break
-                except core.RpcError as e:
-                    if pv.get('gen') == gen:
-                        pv['prompting'] = False  # 已被工作台结束的旧一轮迟到返回时，不动下一轮的状态
+    def run_first(self, c, rpc, gen, prompt):
+        """这一轮的第一个 prompt：登录没成功时等网络后重发；对方还在取消上一轮时等它停下再发。"""
+        pv, sid_n = c.pv, c.meta['native']
+        tries = waits = 0
+        while True:
+            with c.lock:  # 和 interrupt 对齐：要么这里先看到停止不发，要么 interrupt 看到 prompting 去发 session/cancel
+                stopped = c.stop_req
+                if not stopped and pv.get('gen') == gen:
+                    pv['prompting'] = True
+            if stopped:
+                return self.settle(c, gen, 1, 'stopped')
+            try:
+                res = rpc.request('session/prompt', {'sessionId': sid_n, 'prompt': prompt}, 6 * 3600) or {}
+            except core.RpcError as e:
+                if pv.get('gen') != gen or not c.busy:
+                    return self.settle(c, gen, 1, 'stale')
+                if pv.get('user_int') and e.code in (-32800, -32099):
+                    return self.settle(c, gen, 1, 'ok', {'stopReason': 'cancelled'})
+                fresh = c.turn and not c.turn.get('first') and not c.stop_req and pv.get('out') == 1
+                if fresh and 'being cancelled' in (e.message or '').lower() and waits < CANCEL_WAITS:
+                    waits += 1  # 上一轮（多半是兜底结束的）对方还在取消：等它停下再发这一条
+                    with c.lock:
+                        if pv.get('gen') == gen:
+                            pv['prompting'] = False
+                    c.set_spin('等上一轮停下…')
+                    time.sleep(CANCEL_WAIT_STEP)
+                    continue
+                hint, etype = self.auth_hint(e), '鉴权失败'
+                # 11-23：登录没成功、这一轮还没有任何输出（对方还没开始处理这条消息）：等网络恢复后重发
+                if hint and tries < AUTH_RETRIES and fresh:
+                    tries += 1
+                    with c.lock:
+                        if pv.get('gen') == gen:
+                            pv['prompting'] = False
+                    ok = self.wait_login(c, tries, e)
                     if pv.get('gen') != gen or not c.busy:
-                        return
-                    if pv.get('user_int') and e.code in (-32800, -32099):
-                        c.end_turn('interrupted', why='user', stop='cancelled')
-                        return
-                    hint, etype = self.auth_hint(e), '鉴权失败'
-                    # 11-23：登录没成功、这一轮还没有任何输出（对方还没开始处理这条消息）：等网络恢复后重发
-                    if hint and tries < AUTH_RETRIES and c.turn and not c.turn.get('first') and not c.stop_req:
-                        tries += 1
-                        ok = self.wait_login(c, tries, e)
-                        if pv.get('gen') != gen or not c.busy:
-                            return
-                        if c.stop_req:
-                            c.end_turn('interrupted', why='user')
-                            return
-                        if ok:
-                            c.set_spin('思考中…')
-                            continue
-                        hint, etype = NET_HINT, '连接出错'
-                    elif hint and tries:
-                        hint = AUTH_HINT
-                    c.add({'k': 'error', 'text': hint or ('Antigravity 出错：' + e.message), 'etype': etype if hint else '接口出错'})
-                    c.end_turn('error', error_type=str(e.code), error_msg=e.message)
-                    return
-            if pv.get('gen') == gen:
-                pv['prompting'] = False
-            if pv.get('gen') != gen or not c.busy:
+                        return self.settle(c, gen, 1, 'stale')
+                    if c.stop_req:
+                        continue  # 循环开头按“已中断”结束
+                    if ok:
+                        c.set_spin('思考中…')
+                        continue
+                    hint, etype = NET_HINT, '连接出错'
+                elif hint and tries:
+                    hint = AUTH_HINT
+                return self.settle(c, gen, 1, 'err', {'text': hint or ('Antigravity 出错：' + e.message), 'etype': etype if hint else '接口出错',
+                                                      'code': str(e.code), 'msg': e.message})
+            return self.settle(c, gen, 1, 'ok', res)
+
+    def run_steer(self, c, rpc, gen, pk, prompt, q):
+        try:
+            res = rpc.request('session/prompt', {'sessionId': c.meta['native'], 'prompt': prompt}, 6 * 3600) or {}
+        except core.RpcError as e:
+            return self.settle(c, gen, pk, 'steer_err', {'msg': e.message, 'q': q})
+        except Exception as e:
+            return self.settle(c, gen, pk, 'steer_err', {'msg': str(e), 'q': q})
+        return self.settle(c, gen, pk, 'ok', res)
+
+    def settle(self, c, gen, pk, kind, info=None):
+        """一个 prompt 回来了。这一轮所有 prompt 都回来后才结束：有被取消的算中断，否则看最后发出、成功返回的那个。"""
+        pv, info = c.pv, info or {}
+        with c.lock:
+            if pv.get('gen') != gen:  # 已被工作台结束的旧一轮迟到返回：不动下一轮；旧一轮的 prompt 都回来了，之后的推送照常收
+                z = pv.get('zombie')
+                if z and z[0] == gen:
+                    pv['zombie'] = (gen, z[1] - 1) if z[1] > 1 else None
                 return
+            pv['out'] = max(0, pv.get('out', 0) - 1)
+            if kind == 'ok':
+                u = info.get('usage') if isinstance(info.get('usage'), dict) else None
+                if u and c.turn:  # 插话时每个 prompt 各带自己那段用量，加起来
+                    tu = c.turn['usage']
+                    for src, dst in (('inputTokens', 'input'), ('outputTokens', 'output'), ('cachedReadTokens', 'cachedInput'),
+                                     ('cachedWriteTokens', 'cacheWrite'), ('thoughtTokens', 'reasoning')):
+                        if isinstance(u.get(src), int):
+                            tu[dst] = tu.get(dst, 0) + u[src]
+                if info.get('stopReason') == 'cancelled':
+                    pv['cancelled'] = True
+                elif pk >= pv.get('rpk', 0):
+                    pv['res'], pv['rpk'] = info, pk
+            elif kind == 'stopped':
+                pv['cancelled'] = True
+            elif kind == 'err':
+                pv['err'] = info
+            rest = pv['out']
+            if not rest:
+                pv['prompting'] = False
+        if kind == 'steer_err':
+            core.log('Antigravity 插话没成功', c.sid[:8], info.get('msg'))
+            if info.get('q'):  # 放回队列最前面：这一轮结束后照常发（点了停止就退回输入框）
+                c.queue[:0] = info['q']
+                c.add({'k': 'note', 'text': '刚才那条没能插进当前回复，已放回队列，这一轮结束后发出'})
+                c.push_state()
+        if rest or kind == 'stale' or not c.busy:
+            return
+        res, err = pv.get('res'), pv.get('err')
+        if pv.get('cancelled') or (pv.get('user_int') and not res):
+            c.end_turn('interrupted', why='user' if pv.get('user_int') else 'other', stop='cancelled')
+        elif res:
             sr = res.get('stopReason') or ''
-            u = res.get('usage') if isinstance(res.get('usage'), dict) else None
-            if u and c.turn:  # 新版协议的 PromptResponse 可能带 usage（实测 agy 1.5.14 不带）
-                for src, dst in (('inputTokens', 'input'), ('outputTokens', 'output'), ('cachedReadTokens', 'cachedInput'),
-                                 ('cachedWriteTokens', 'cacheWrite'), ('thoughtTokens', 'reasoning')):
-                    if isinstance(u.get(src), int):
-                        c.turn['usage'][dst] = u[src]
-            if sr == 'cancelled':
-                c.end_turn('interrupted', why='user' if pv.get('user_int') else 'other', stop=sr)
-            elif sr == 'refusal':
+            if sr == 'refusal':
                 c.add({'k': 'error', 'text': '模型拒绝回答这个请求', 'etype': '请求被拒绝'})
                 c.end_turn('error', error_type='refusal', stop=sr)
             else:
                 c.end_turn('done', stop=sr)
-        threading.Thread(target=run, daemon=True).start()
-        self.touch()
+        elif err:
+            c.add({'k': 'error', 'text': err['text'], 'etype': err['etype']})
+            c.end_turn('error', error_type=err['code'], error_msg=err['msg'])
+        else:
+            c.end_turn('error', error_type='unknown', error_msg='插话没成功')
 
     def interrupt(self, c):
         pv = c.pv = getattr(c, 'pv', {})
@@ -510,15 +572,41 @@ class AcpAdapter(core.Adapter):
             time.sleep(max(0.0, core.STOP_GRACE - 1.5))
             if c.busy and c.tseq == seq:
                 core.log('Antigravity 取消后没有结束这一轮，工作台这边结束', c.sid[:8])
-                pv['gen'] = pv.get('gen', 0) + 1  # 之后对方迟到的返回不再结束下一轮
-                pv['prompting'] = False
+                with c.lock:
+                    if pv.get('out'):  # 对方还在跑的那几个 prompt 返回之前，推送过来的内容都属于这一轮，不能记到下一轮
+                        pv['zombie'] = (pv.get('gen', 0), pv['out'])
+                    pv['gen'] = pv.get('gen', 0) + 1  # 之后对方迟到的返回不再结束下一轮
+                    pv['prompting'] = False
+                    pv['out'] = 0
+                core.drop_perms(c.sid, cancel=True)
                 c.end_turn('interrupted', why='user', stop='cancelled')
         threading.Thread(target=watchdog, daemon=True).start()
 
     def send_now(self, c):
-        """ACP 不能往进行中的一轮插消息：立即发送＝停掉这一轮，停好后自动发排队的消息。"""
-        if c.busy and c.queue:
-            self.interrupt(c)
+        """12-01：立即发送＝插话。agy 支持在进行中的一轮再发一个 session/prompt，agent 做完当前这一步就会读到（不中断）。
+        排队的几条合成一条发出。还没发出第一个 prompt（正在连接）时留在队列里，这一轮结束后照常发。
+        12-02：返回有没有插进去（False＝留在队列里了），界面据此把气泡留在“排队中”、提示一句。"""
+        pv = c.pv = getattr(c, 'pv', {})
+        rpc = self.rpc
+        with c.lock:
+            if not (c.busy and c.queue and pv.get('prompting') and pv.get('out') and not c.stop_req and rpc and rpc.alive()):
+                return False
+            q = list(c.queue)
+            c.queue.clear()
+            gen = pv['gen']
+            pv['pk'] = pk = pv.get('pk', 1) + 1
+            pv['out'] += 1
+        text, images = core.merge_queue(q)
+        it = {'k': 'user', 'text': text, 'stat': None, 'mid': True}
+        if len(q) > 1:
+            it['merged'] = len(q)
+        if images:
+            it['imgs'], it['pimgs'] = len(images), list(images)[:6]
+        self.flush(c)  # 插话前的正文、思考先落地，插入的消息排在它们后面
+        c.add(it)
+        c.push_state()
+        threading.Thread(target=self.run_steer, args=(c, rpc, gen, pk, self.mk_prompt(text, images), q), daemon=True).start()
+        return True
 
     def flush(self, c):
         pv = getattr(c, 'pv', {}) or {}
@@ -565,6 +653,8 @@ class AcpAdapter(core.Adapter):
         pv = c.pv = getattr(c, 'pv', {})
         u = p.get('update') or {}
         t = u.get('sessionUpdate')
+        if pv.get('zombie') and t in TURN_UPDATES:
+            return  # 12-01：兜底结束的上一轮，对方还没停下时推过来的内容，不记到下一轮
         if t == 'agent_message_chunk':
             if not c.busy:
                 return
@@ -714,7 +804,7 @@ class AcpAdapter(core.Adapter):
                 r.respond(rid, error={'code': -32601, 'message': f'工作台不支持 {method}'})
             return
         c = core.CONVS.get(self.sessions.get(p.get('sessionId') or '') or '')
-        if not c:
+        if not c or c.stop_req or (getattr(c, 'pv', {}) or {}).get('zombie'):  # 12-01：已点停止、或兜底结束的上一轮还在问：已经取消了，不弹卡
             r.respond(rid, {'outcome': {'outcome': 'cancelled'}})
             return
         if c.meta.get('autoAllow'):
@@ -762,7 +852,7 @@ class AcpAdapter(core.Adapter):
             else:
                 r.respond(rid, {'outcome': {'outcome': 'cancelled'}})
             if dec == 'deny' and msg:
-                # ACP 不能往进行中的一轮插消息：说明排在最前面，这一轮结束后作为下一条发出
+                # 说明排在最前面，这一轮结束后作为下一条发出（拒绝后对方多半很快结束这一轮，不插话）
                 c.queue.insert(0, ('我拒绝了刚才的操作，说明：' + msg, []))
                 c.push_state()
         core.ask_perm(c, tool, inp, view, [{'type': 'pv', 'label': alabel}] if always else [], done,

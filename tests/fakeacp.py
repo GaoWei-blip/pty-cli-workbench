@@ -9,6 +9,11 @@
     PERM     先发 tool_call（execute），再 session/request_permission（allow_once / allow_always / reject_once），
              允许就把工具标完成并回“命令完成”，拒绝回“好的，不做了”，cancelled 就结束这一轮（stopReason=cancelled）
     SLOW     每 0.2 秒发一段正文，直到收到 session/cancel（stopReason=cancelled），最多 30 秒
+    STUCK    和 SLOW 一样，但收到 session/cancel 后还要再跑 3 秒（继续发正文、再问一次授权）才回 cancelled（测兜底结束）
+- 12-01：按实测的 agy 1.5.17 行为：
+    一轮进行中再来一个 session/prompt＝插话：正在跑的那个马上回 end_turn（带用量），新的接着做完再回
+    正在取消（收到 session/cancel、还没回）时来的 session/prompt 回 -32603 "... the running prompt is being cancelled ..."
+    每个 prompt 的结果都带 usage（outputTokens=7）
     THINK    先发 agent_thought_chunk 再回复
     EDIT     发一个 kind=edit、带 diff 的工具调用（完成）
     PLAN     发 plan
@@ -30,6 +35,7 @@ CALLS = os.path.join(STATE, 'calls.jsonl')
 WL = threading.Lock()
 PEND = {}
 CANCEL = {}
+RUN = {}  # 会话 -> 正在跑的 prompt：{'rid', 'steered', 'cancelling'}
 SEQ = [1000]
 CONFIG = lambda cur: [
     {'id': 'model', 'name': 'Model', 'category': 'model', 'type': 'select', 'currentValue': cur.get('model', 'fake-a'),
@@ -99,6 +105,32 @@ def prompt(rid, p):
         return send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32002, 'message': 'session not found'}})
     text = ' '.join(b.get('text', '') for b in p.get('prompt') or [] if b.get('type') == 'text')
     imgs = sum(1 for b in p.get('prompt') or [] if b.get('type') == 'image')
+    with WL:
+        cur = RUN.get(sid)
+        if cur and cur['cancelling']:
+            busy = True
+        else:
+            busy = False
+            if cur:
+                cur['steered'] = True
+            me = RUN[sid] = {'rid': rid, 'steered': False, 'cancelling': False}
+    if busy:
+        return send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32603, 'message': f"Can't add this prompt to session {sid}: the running prompt is "
+                                                                                     'being cancelled; wait for it to finish, then send this prompt again'}})
+    try:
+        return prompt_body(rid, sid, text, imgs, me, steer=bool(cur))
+    finally:
+        with WL:
+            if RUN.get(sid) is me:
+                RUN.pop(sid, None)
+
+
+def prompt_body(rid, sid, text, imgs, me, steer):
+    if steer:  # 插话：接着做完，回一句带上插进来的话
+        time.sleep(0.2)
+        say(sid, '插话收到：' + text[:20])
+        save()
+        return send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn', 'usage': {'outputTokens': 7}}})
     SESS[sid].setdefault('hist', []).append({'sessionUpdate': 'user_message_chunk', 'content': {'type': 'text', 'text': text}})
     CANCEL[sid] = False
     first = SESS[sid].get('turns', 0) == 0
@@ -143,13 +175,23 @@ def prompt(rid, p):
         else:
             upd(sid, {'sessionUpdate': 'tool_call_update', 'toolCallId': tc, 'status': 'failed'})
             say(sid, '好的，不做了')
-    elif 'SLOW' in text:
+    elif 'SLOW' in text or 'STUCK' in text:
         t0 = time.time()
         i = 0
+        tc = None
         while time.time() - t0 < 30:
+            if me['steered']:  # 被插话：马上回 end_turn，之后的推送都算新 prompt 的
+                return send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn', 'usage': {'outputTokens': 7}}})
             if CANCEL.get(sid):
-                stop = 'cancelled'
-                break
+                if 'STUCK' in text and tc is None:
+                    tc = time.time()
+                    upd(sid, {'sessionUpdate': 'tool_call', 'toolCallId': 'tc_stuck', 'title': 'Run stuck', 'kind': 'execute', 'status': 'pending'})
+                    threading.Thread(target=request, args=('session/request_permission', {
+                        'sessionId': sid, 'toolCall': {'toolCallId': 'tc_stuck', 'title': 'Run stuck', 'kind': 'execute'},
+                        'options': [{'optionId': 'o1', 'name': 'Allow once', 'kind': 'allow_once'}]}), daemon=True).start()
+                if tc is None or time.time() - tc > 3:
+                    stop = 'cancelled'
+                    break
             upd(sid, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '第%d段。' % i}, 'messageId': 'm1'})
             i += 1
             time.sleep(0.2)
@@ -159,7 +201,7 @@ def prompt(rid, p):
     if first:
         upd(sid, {'sessionUpdate': 'session_info_update', 'title': '假标题 ' + text[:8]}, keep=False)
     save()
-    send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': stop}})
+    send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': stop, 'usage': {'outputTokens': 7}}})
 
 
 def slow_open():
@@ -237,6 +279,9 @@ def handle(m):
         return
     if meth == 'session/cancel':
         CANCEL[p.get('sessionId')] = True
+        with WL:
+            if RUN.get(p.get('sessionId')):
+                RUN[p.get('sessionId')]['cancelling'] = True
         return
     if rid is not None:
         send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'method not found: ' + str(meth)}})

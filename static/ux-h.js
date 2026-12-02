@@ -430,18 +430,43 @@ function cliMode() {
 /* 第十五轮 F1：每项一句白话说明；规划模式单独放最上面，和其余几档之间一条分隔线 */
 const MODE_TIP = {'plan mode': '先出计划，不改文件', 'manual mode': '每次改文件前问我', 'accept edits': '改文件不问，执行命令仍问',
   'auto mode': '有风险时才问', 'bypass permissions': '全部不问'};
+const modeName = v => v === 'default' ? '默认权限' : (MODES.find(x => x[0] === v) || MODES[0])[1];
 function renderModePop(el) {
   const c = cur(), cm = cliMode();
+  const dm = (H.prefs && H.prefs.defaults && H.prefs.defaults.mode) || 'default';  // 12-02：设置里新对话的默认权限
   const rank = ['plan mode', null, 'default', 'manual mode', 'accept edits', 'auto mode', 'bypass permissions'];  // 其余几档从严到松
   const order = rank.map(v => (v == null ? null : MODES.find(x => x[0] === v))).filter(x => x !== undefined);
   for (const m of order) {
     if (!m) { el.appendChild(sepEl()); continue; }
     const [v, l, d0] = m, d1 = MODE_TIP[v] || d0;
-    const d = v === 'default' && cm ? d1 + '（' + cm[1] + '）' : d1;
+    let d = v === 'default' && cm ? d1 + '（' + cm[1] + '）' : d1;
+    if (v === dm && v !== 'default') d = '新对话默认 · ' + d;
     el.appendChild(mi({label: l, desc: d, check: v === c.mode, key: 'o:' + v, cls: v === 'bypass permissions' ? 'warn' : '',
       fn: () => { closePop(true); if (v !== c.mode) setOpt({mode: v}); }}));
   }
+  /* 12-02：当前选的和设置里的默认不一样：菜单底部一条“记为新对话的默认权限”，不用再去设置里找 */
+  if (c.mode !== dm) {
+    el.appendChild(sepEl());
+    el.appendChild(mi({label: '记为新对话的默认权限', desc: '以后新建的 Claude 对话都用「' + modeName(c.mode) + '」', key: 'o:setdef', cls: 'h-setdef',
+      fn: () => { closePop(true); setDefaultMode(c.mode); }}));
+  }
 }
+async function setDefaultMode(v) {
+  try {
+    const r = await api('prefs', {set: {defaults: {mode: v === 'default' ? null : v}}});
+    if (r && r.prefs) H.prefs = r.prefs;
+    if (r && r.cli) H.cli = r.cli;
+    renderPills(true);
+    try { window.dispatchEvent(new CustomEvent('cwb:pref', {detail: {key: 'prefs', value: H.prefs}})); } catch {}
+    toast('以后新建的 Claude 对话默认用「' + modeName(v) + '」');
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+/* 设置里改了对话默认（ux-j.js 派发 cwb:pref）：首页药丸、权限菜单马上跟着变，不用等重新打开首页 */
+addEventListener('cwb:pref', e => {
+  if (!(e.detail && e.detail.key === 'prefs' && e.detail.value)) return;
+  H.prefs = e.detail.value;
+  renderPills(true);
+});
 oPill.onclick = () => (P && P.kind === 'mode') ? closePop(true) : openPop('mode', oPill, renderModePop, {cls: 'h-mode'});
 
 /* “+”菜单：添加文件或图片、常用语、技能、管理技能与 MCP */

@@ -351,7 +351,7 @@ function renderItem(it, nested) {
   switch (it.k) {
     case 'user':
       el.className = 'user';
-      el.innerHTML = (nested ? '' : `<span class="ustat">${esc(statText(it.stat))}</span>`) + (it.mid ? '<span class="qtag mid">已插入当前回复</span>' : '') + `<div class="utext">${esc(it.text)}</div>` +
+      el.innerHTML = (nested ? '' : `<span class="ustat">${esc(statText(it.stat))}</span>`) + (it.mid ? `<span class="qtag mid">已插入当前回复${it.merged > 1 ? '（合并 ' + it.merged + ' 条）' : ''}</span>` : (it.merged > 1 ? `<span class="qtag mid">排队的 ${it.merged} 条合成一条发出</span>` : '')) + `<div class="utext">${esc(it.text)}</div>` +
         (Array.isArray(it.imgs) ? thumbs(it.imgs) : (it.imgs ? `<div><span class="chip">图片 ×${it.imgs}</span></div>` : ''));
       if (nested) el.innerHTML = esc(it.text.slice(0, 600));
       break;
@@ -467,7 +467,7 @@ function addItem(it, batch) {
   if (it.k === 'cmd') { const i = S.pendings.findIndex(p => (p._text || '').startsWith('/')); if (i >= 0) { S.pendings[i].remove(); S.pendings.splice(i, 1); } }
   const el = renderItem(it);
   if (it.k === 'user') {
-    const pu = S.pendings.shift(); if (pu) pu.remove();
+    for (let i = 0; i < (it.merged || 1); i++) { const pu = S.pendings.shift(); if (pu) pu.remove(); }  // 12-01：几条排队的合成一条发出时，收掉同样多个气泡
     S.liveTxt = ''; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; }
     feed.appendChild(el); S.tl = null;
     for (const p of S.pendings) feed.appendChild(p);
@@ -1517,9 +1517,21 @@ $('#attach').onclick = async () => {
 
 /* --- 发送（回复进行中发送的显示“排队中”：CLI 会在下一步工具结束时插进当前回复；可立即发送或撤回）--- */
 function queuedPendings() { return S.pendings.filter(p => p.classList.contains('queued')); }
+/* 12-02：待发气泡上的“排队中 · 立即发送 · 撤回”一条；要求立即发送但没插进去（Codex、Antigravity 还在连接）时也补上 */
+function queueBar(pu) {
+  if (pu.classList.contains('queued')) return;
+  pu.classList.add('queued');
+  pu.insertAdjacentHTML('afterbegin', '<div class="qbar"><span class="qtag">排队中</span><span class="grow"></span><button class="link qact" data-a="now">立即发送</button><button class="link qact2" data-a="back">撤回</button></div>');
+  pu.querySelector('[data-a=now]').addEventListener('click', sendNow);
+  pu.querySelector('[data-a=back]').addEventListener('click', unqueue);
+}
+const NOT_NOW = '现在插不进当前回复，稍后自动发出';
 async function sendNow() {
-  try { await api('send-now', {sid: S.cur}); queuedPendings().forEach(p => { const b = p.querySelector('.qact'); if (b) b.textContent = '正在发送…'; }); }
-  catch (e) { toast(e.message); }
+  try {
+    const d = await api('send-now', {sid: S.cur});
+    if (d && d.now === false) { toast(NOT_NOW); return; }  // 12-02：后端说没插进去：按钮不改成“正在发送…”
+    queuedPendings().forEach(p => { const b = p.querySelector('.qact'); if (b) b.textContent = '正在发送…'; });
+  } catch (e) { toast(e.message); }
 }
 async function unqueue() {
   const qs = queuedPendings(); if (!qs.length) return;
@@ -1558,16 +1570,16 @@ async function send(now, direct) {
   S.liveTxt = ''; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; }
   const pu = document.createElement('div');
   const queued = (busy || S.pendings.length) && !now;
-  pu.className = 'user pending' + (queued ? ' queued' : '');
-  pu.innerHTML = (queued ? '<div class="qbar"><span class="qtag">排队中</span><span class="grow"></span><button class="link qact" data-a="now">立即发送</button><button class="link qact2" data-a="back">撤回</button></div>' : '') +
-    `<div class="utext">${esc(text.trim())}</div>` + thumbs(atts.map(a => a.url));
+  pu.className = 'user pending';
+  pu.innerHTML = `<div class="utext">${esc(text.trim())}</div>` + thumbs(atts.map(a => a.url));
   pu._text = text.trim(); pu._atts = atts;
-  pu.querySelector('[data-a=now]')?.addEventListener('click', sendNow);
-  pu.querySelector('[data-a=back]')?.addEventListener('click', unqueue);
+  if (queued) queueBar(pu);
   S.pendings.push(pu); $('#feed').appendChild(pu); toBottom();
   try {
     const r = await api('send', {sid: S.cur, text, images: atts.map(a => a.path), now: !!(now && busy)});
     if (r && r.error) throw Object.assign(new Error(r.error), {data: r});  // 第十五轮 F1：被拦截的命令返回 {error, blocked, hint}
+    /* 12-02：要求立即发送但没插进去（Codex、Antigravity 还在连接）：气泡改成“排队中”（能撤回），说一句 */
+    if (r && r.queued && now && r.now === false && S.pendings.includes(pu)) { queueBar(pu); toast(NOT_NOW); }
   } catch (e) {
     if (e.data && e.data.blocked) hook('Blocked', e.data, text); else toast(e.message);  // 第十五轮 F1：拦截提示显示在输入框上方（ux-k.js）
     pu.remove(); S.pendings = S.pendings.filter(x => x !== pu);

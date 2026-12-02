@@ -251,14 +251,15 @@ class CodexAdapter(core.Adapter):
         threading.Thread(target=watchdog, daemon=True).start()
 
     def send_now(self, c):
-        """排队的消息立即发送：用 turn/steer 插进当前这一轮（界面上标“已插入当前回复”）。"""
+        """排队的消息立即发送：用 turn/steer 插进当前这一轮（界面上标“已插入当前回复”）。
+        12-02：返回有没有插进去（False＝还留在队列里，拿到轮 ID 后或这一轮结束后再发），界面据此提示。"""
         c.pv = getattr(c, 'pv', {})
         r, turn = self.rpc, c.pv.get('turn')
         if not c.busy:
-            return
+            return False
         if not turn or not (r and r.alive()):
             c.pv['steer_req'] = True  # 还在连接或 turn/start 还没返回：拿到轮 ID 后再插（复核修复 1：标记不再被 send 清掉）
-            return
+            return False
         c.pv['steer_req'] = False
         while c.queue:
             text, images = c.queue.pop(0)
@@ -275,6 +276,7 @@ class CodexAdapter(core.Adapter):
                 it['imgs'], it['pimgs'] = len(images), list(images)[:6]
             c.add(it)
         c.push_state()
+        return not c.queue
 
     def steer_text(self, c, text):
         c.queue.insert(0, (text, []))

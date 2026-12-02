@@ -327,13 +327,15 @@ class PConv:
             self.stop_req = False
             self.pv.update(user_int=False, int_req=False, steer_req=False)
 
-    def begin_turn(self, text, images, model='', effort='', wake=None):
+    def begin_turn(self, text, images, model='', effort='', wake=None, merged=1):
         NS['clear_interrupted'](self.sid)
         if wake:  # 第十七轮 M：子任务结果交回父对话（叫醒）：时间线上画成灰色系统行，不是用户气泡；发给对方的正文照常
             it = {'k': 'sys', 'tag': wake.get('tag') or '子任务', 'text': wake.get('note') or '子任务已完成，结果已交回',
                   'body': text[:20000], 'turn': True, 'stat': None}
         else:
             it = {'k': 'user', 'text': text, 'stat': None}
+            if merged > 1:
+                it['merged'] = merged  # 界面按这个数收掉对应的几个“排队中”气泡
         if images:
             it['imgs'] = len(images)
             it['pimgs'] = list(images)[:6]
@@ -393,23 +395,36 @@ class PConv:
         if reason != 'interrupted' or why != 'shutdown':
             NS['mark_done'](self.sid)  # 沿用未读：一轮结束的时间
         self.push_state(sessions=True)
-        if self.queue and reason != 'error':
-            text, images = self.queue.pop(0)
+        stopped = reason == 'interrupted' and why == 'user'
+        if self.queue and reason != 'error' and not stopped:
+            kw = {}
+            if a and a.caps(self).get('mergeQueue') and len(self.queue) > 1:
+                q, self.queue = list(self.queue), []  # 12-01：Antigravity 一条一轮开销大，排队的几条合成一条发（和 agy 自己的做法一致）
+                text, images = merge_queue(q)
+                kw['merged'] = len(q)
+            else:
+                text, images = self.queue.pop(0)
             self.claim()  # 先占住，免得这时用户发的消息另开一轮
-            threading.Thread(target=start_turn, args=(self, text, images), daemon=True).start()
+            threading.Thread(target=start_turn, args=(self, text, images), kwargs=kw, daemon=True).start()
         elif self.queue:
-            self.unsent()
+            self.unsent(stopped)
 
-    def unsent(self):
+    def unsent(self, stopped=False):
         """复核修复 6：这一轮出错或进程退出结束时，排队的消息（含“拒绝并说明”的说明）不自动发，也不悄悄丢：
-        时间线里列出来，正开着这个对话的窗口把它们放回输入框（输入框是空的时候）。"""
+        时间线里列出来，正开着这个对话的窗口把它们放回输入框。
+        12-01：用户点了停止也一样（以前停下后会接着发排队的消息，等于停不下来）。"""
         q, self.queue = list(self.queue), []
+        if not q:
+            return
         lines = []
         for i, (text, images) in enumerate(q, 1):
             extra = f'（附 {len(images)} 张图片）' if images else ''
             lines.append(f'{i}. {text}{extra}' if len(q) > 1 else f'{text}{extra}')
-        self.add({'k': 'error', 'etype': '没发出去', 'text': '这一轮没有完成，下面这几条排队的消息没发出去，可以重新发送：\n\n' + '\n\n'.join(lines)})
-        emit({'type': 'pv-unsent', 'sid': self.sid, 'texts': [t for t, _ in q if t], 'images': [p for _, ims in q for p in ims]})
+        if stopped:
+            self.add({'k': 'note', 'text': '已停止，排队的消息没有发出，已放回输入框：\n\n' + '\n\n'.join(lines)})
+        else:
+            self.add({'k': 'error', 'etype': '没发出去', 'text': '这一轮没有完成，下面这几条排队的消息没发出去，可以重新发送：\n\n' + '\n\n'.join(lines)})
+        emit({'type': 'pv-unsent', 'sid': self.sid, 'texts': [t for t, _ in q if t], 'images': [p for _, ims in q for p in ims], 'stopped': stopped})
         self.push_state()
 
     def set_live(self, text):
@@ -465,12 +480,17 @@ def scan():
 
 
 # ---------------------------------------------------------------- 发消息、开一轮
-def start_turn(c, text, images, wake=None):
+def merge_queue(q):
+    """12-01：排队的几条合成一条：正文按先后用空行隔开，图片按先后接在一起。"""
+    return '\n\n'.join(t for t, _ in q if t), [p for _, ims in q for p in ims]
+
+
+def start_turn(c, text, images, wake=None, merged=1):
     """开一轮：先把用户消息写进时间线（界面立刻看到），再确保对话已在提供方进程里打开，最后发出。
     第十七轮 M：wake 不为空时是交回子任务结果，时间线上画成系统行（见 PConv.begin_turn）。"""
     a = ADAPTERS[c.prov]
     c.ensure_loaded()
-    c.begin_turn(text, images, wake=wake)
+    c.begin_turn(text, images, wake=wake, merged=merged)
     tr = c.turn
     if not c.attached:
         c.set_spin(f'正在连接 {LABEL.get(c.prov, c.prov)}…')
@@ -574,9 +594,8 @@ def api_send(b):
     if c.busy or c.queue:
         c.queue.append((text, images))
         c.push_state()
-        if b.get('now'):
-            a.send_now(c)
-        return {'ok': True, 'queued': True}
+        now = bool(a.send_now(c)) if b.get('now') else False  # 12-02：now＝已插进当前回复；没插进去的界面留“排队中”
+        return {'ok': True, 'queued': True, 'now': now}
     c.claim()  # 先占住，免得连点两次开出两轮（begin_turn 里正式开始）；停止标记在这里重置
     threading.Thread(target=start_turn, args=(c, text, images), daemon=True).start()
     return {'ok': True}
@@ -585,6 +604,8 @@ def api_send(b):
 def api_interrupt(b):
     c = get(b.get('sid') or '')
     drop_perms(c.sid, cancel=True)
+    if c.queue:
+        c.unsent(stopped=True)  # 12-01：点停止＝不再往下做，排队的消息马上退回输入框，不等这一轮停好后自动发出
     if c.busy:
         ADAPTERS[c.prov].interrupt(c)
     return {}
@@ -592,9 +613,10 @@ def api_interrupt(b):
 
 def api_send_now(b):
     c = get(b.get('sid') or '')
+    now = False
     if c.queue and c.busy:
-        ADAPTERS[c.prov].send_now(c)
-    return {}
+        now = bool(ADAPTERS[c.prov].send_now(c))
+    return {'ok': True, 'now': now}
 
 
 def api_unqueue(b):

@@ -3626,7 +3626,7 @@ def api_send(b):
     r = ensure_runner(live_sid(b.get('sid') or ''), opts=b.get('opts'))
     clear_interrupted(r.sid)  # 第十三轮 E：继续或发了新消息，中断提示收起
     r.send(text, images, now=bool(b.get('now')))
-    return {'ok': True}
+    return {'ok': True, 'now': bool(b.get('now'))}  # 12-02：和 Codex / Antigravity 的 api_send 字段一致（CLI 自带 ctrl+x ctrl+s，要求立即就立即）
 
 
 def api_interrupt(b):
@@ -3655,7 +3655,7 @@ def api_send_now(b):
     if not r or not r.state.get('alive'):
         raise ValueError('这个对话没有在运行')
     r.key('send-now')
-    return {}
+    return {'ok': True, 'now': True}
 
 
 def input_box_text(lines):

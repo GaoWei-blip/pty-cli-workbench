@@ -752,21 +752,37 @@ def t_fix6_unsent():
     check(ev and ev[0]['sid'] == c.sid and ev[0]['texts'] == ['我拒绝了刚才的操作，说明：换个办法', '再看看 b.py'] and ev[0]['images'] == ['/tmp/x.png'],
           '出错结束：通知界面把没发出去的消息放回输入框')
     check(any(r.get('t') == 'new' and r['it'].get('etype') == '没发出去' for r in rows(c)), '这条提示写进记录（重开还在）')
-    # 中断照旧：排队的接着发
+    # 不是用户点的停止（比如拒绝授权后对方结束这一轮）：排队的接着发
     d = conv('codex')
     d.claim()
     d.begin_turn('做事', [])
     d.queue[:] = [('接着', [])]
     called = []
     orig = PV.start_turn
-    PV.start_turn = lambda cc, t, im: called.append(t)
+    PV.start_turn = lambda cc, t, im, **kw: called.append(t)
     try:
-        d.end_turn('interrupted', why='user')
+        d.end_turn('interrupted', why='other')
         wait_for(lambda: called)
     finally:
         PV.start_turn = orig
-    check(called == ['接着'] and d.busy, '中断结束：排队的消息照常发出（先占住这一轮）')
+    check(called == ['接着'] and d.busy, '非用户停止的中断：排队的消息照常发出（先占住这一轮）')
     d.busy = False
+    # 12-01：用户点了停止：排队的消息不再自动发出，退回输入框
+    e = conv('codex')
+    e.claim()
+    e.begin_turn('做事', [])
+    e.queue[:] = [('别发', [])]
+    called = []
+    n0 = len(EVENTS)
+    PV.start_turn = lambda cc, t, im, **kw: called.append(t)
+    try:
+        e.end_turn('interrupted', why='user')
+        time.sleep(0.3)
+    finally:
+        PV.start_turn = orig
+    ev = [x for x in EVENTS[n0:] if x.get('type') == 'pv-unsent']
+    check(not called and not e.busy and not e.queue and ev and ev[0].get('stopped') and e.items[-1]['k'] == 'note' and '别发' in e.items[-1]['text'],
+          '用户停止：排队的消息不自动发出，时间线说明、退回输入框')
 
 
 def t_fix7_live_and_lazy():

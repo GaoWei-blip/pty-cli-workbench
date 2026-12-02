@@ -349,11 +349,31 @@ oP.onclick = async () => {
   openPop(oP, el => {
     const md = V.models[p], sh = shown(md), modes = (md && md.modes) || [];
     if (!modes.length) { el.appendChild(note('正在读取权限档位…')); return; }
-    for (const m of modes) el.appendChild(mi(m.label, m.desc, m.id === sh.mode, () => { closePop(); if (m.id !== sh.mode) setOpt({mode: m.id}); }, m.id === 'full' ? 'warn' : ''));
+    const pm = (md && md.prefMode) || '';  // 12-02：设置里这一家新对话的默认权限（prov-models 的 prefMode）
+    for (const m of modes) el.appendChild(mi(m.label, pm && m.id === pm ? '新对话默认' + (m.desc ? ' · ' + m.desc : '') : m.desc, m.id === sh.mode, () => { closePop(); if (m.id !== sh.mode) setOpt({mode: m.id}); }, m.id === 'full' ? 'warn' : ''));
+    /* 当前选的和设置里的默认不一样：底部一条“记为新对话的默认权限”，不用再去设置里找 */
+    if (sh.mode && sh.mode !== (pm || 'default')) {
+      const cur = modes.find(x => x.id === sh.mode);
+      el.appendChild(mk('div', 'h-sep'));
+      el.appendChild(mi('记为 ' + LABEL[p] + ' 新对话的默认权限', '以后新建的 ' + LABEL[p] + ' 对话都用「' + ((cur && cur.label) || sh.mode) + '」', false,
+        () => { closePop(); setPrefMode(p, sh.mode); }, 'pv-setdef'));
+    }
   }, 'h-mode pv-opop');
   await provModels(p);
   if (V.pop && V.pop.anchor === oP) V.pop.render();
 };
+
+async function setPrefMode(p, id) {
+  try {
+    const r = await api('prefs', {set: {provModes: {[p]: id === 'default' ? null : id}}});
+    const pm = (((r && r.prefs) || {}).provModes || {})[p] || '';
+    if (V.models[p]) V.models[p] = Object.assign({}, V.models[p], {prefMode: pm});
+    renderPills();
+    try { window.dispatchEvent(new CustomEvent('cwb:pref', {detail: {key: 'prefs', value: (r && r.prefs) || {}}})); } catch {}  // 首页药丸、设置页跟着变
+    const m = ((V.models[p] && V.models[p].modes) || []).find(x => x.id === pm);
+    toast('以后新建的 ' + LABEL[p] + ' 对话默认用「' + ((m && m.label) || (pm || (p === 'codex' ? '按 Codex 设置' : 'Antigravity 默认'))) + '」');
+  } catch (e) { toast('保存失败：' + e.message); }
+}
 
 /* ================= 顶栏：提供方小标识 ================= */
 const badge = mk('span', 'pv-badge');
@@ -483,12 +503,18 @@ function liveIn(sid, st) {
 
 /* ================= 复核修复 6：出错结束时没发出去的排队消息，放回输入框 ================= */
 function unsentIn(ev) {
+  /* 12-01：没发出去的排队消息退回来：收掉“排队中”气泡，正文放在输入框已有内容的前面（和“撤回”一样），不再只在输入框为空时才放 */
   const txt = (ev.texts || []).join('\n\n');
-  if (!txt) return;
-  if (ev.sid === S.cur && !input.value.trim()) {
-    input.value = txt; input.dispatchEvent(new Event('input', {bubbles: true}));
-    toast('排队的消息没发出去，已放回输入框');
-  } else if (ev.sid !== S.cur && !store.get('draft.' + ev.sid, null)) store.set('draft.' + ev.sid, txt);
+  if (ev.sid === S.cur) {
+    const qs = S.pendings.filter(p => p.classList.contains('queued'));
+    qs.forEach(p => p.remove()); S.pendings = S.pendings.filter(p => !qs.includes(p));
+    if (!txt) return;
+    if (!input.value.includes(txt)) { input.value = [txt, input.value].filter(x => x && x.trim()).join('\n\n'); input.dispatchEvent(new Event('input', {bubbles: true})); }
+    toast(ev.stopped ? '已停止，排队的消息已放回输入框' : '排队的消息没发出去，已放回输入框');
+  } else if (txt) {
+    const d = store.get('draft.' + ev.sid, null);
+    if (!(d && d.includes(txt))) store.set('draft.' + ev.sid, [txt, d].filter(Boolean).join('\n\n'));
+  }
 }
 
 /* ================= 复核修复 8：选了 Codex / Antigravity 时不预热 Claude =================

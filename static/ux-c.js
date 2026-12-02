@@ -350,6 +350,45 @@ chain('onSide', () => {
   }
   decorate();
 });
+/* 12-02：打开一个“跑完未读”的对话时，在你离开后的第一条新内容前画一条“以下是你离开后的新内容”，并滚到那里；
+   原来一律滚到底，长回复落在结论末尾还得往上翻。看过的时间在 PreLoad 时取（onLoad 里 markSeen 会把它改成现在）；
+   新内容在某一轮时间线（.tl）里时分隔线放在整段时间线前面（过程折叠起来后，插在里面看不见）。
+   同一个对话重新加载（刷新、断线重连）时分隔线保留；带定位打开（搜索跳转）只画不滚。 */
+const newSince = {};
+let preSame = false;
+chain('onPreLoad', d => {
+  preSame = !!d && S.cur === d.sid;
+  if (!d || preSame) return;
+  for (const k of Object.keys(newSince)) delete newSince[k];
+  if (isUnread(d.sid)) newSince[d.sid] = seenOf(d.sid);
+});
+function newDivider(d) {
+  const t = newSince[d.sid];
+  const feed = $('#feed');
+  feed.querySelectorAll(':scope > .new-since').forEach(x => x.remove());
+  if (!t) return null;
+  let first = null;
+  for (const it of S.byId.values()) if (it.at && it.at > t) { first = it; break; }
+  if (!first) return null;
+  let el = feed.querySelector(`[data-id="${CSS.escape(first.id)}"]`);
+  if (!el) return null;
+  el = el.closest('#feed > .tl') || el;
+  const div = document.createElement('div');
+  div.className = 'new-since';
+  div.innerHTML = '<span>以下是你离开后的新内容</span>';
+  el.before(div);
+  return div;
+}
+chain('onLoad', (d, anchor) => {
+  if (!d) return;
+  const div = newDivider(d);
+  if (!div || anchor || preSame) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {  // app.js 的 load() 在第一帧里滚到底，之后再滚到分隔线
+    if (S.cur !== d.sid || !div.isConnected) return;
+    div.scrollIntoView({block: 'start'});
+    $('#scroll').scrollTop -= 12;
+  }));
+});
 const back = () => { if (!away()) markSeen(S.cur); };
 addEventListener('focus', back);
 document.addEventListener('visibilitychange', back);

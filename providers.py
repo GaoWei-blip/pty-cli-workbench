@@ -228,6 +228,8 @@ class PConv:
         with self.lock:
             self.n += 1
             it['id'] = 'p%d' % self.n
+            if 'at' not in it:
+                it['at'] = round(time.time(), 3)  # 12-02：和 Claude 的记录一样带时间，界面按它找“你离开后的新内容”
             self.items.append(it)
             self.byid[it['id']] = it
             if persist:

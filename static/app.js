@@ -1045,7 +1045,7 @@ function load(d, anchor) {
   renderSide();
   showModal();
   if (!same || keep.focus) input.focus();
-  hook('Load', d);
+  hook('Load', d, anchor);  // 12-02：带上定位（搜索跳转时 ux-c.js 不再滚到“离开后的新内容”）
 }
 async function openSession(sid, q) {
   if (!sid) return;

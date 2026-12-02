@@ -42,3 +42,7 @@ body.nosess #uxSideBtn{visibility:visible}
 /* ---------- 左栏：有新回复的圆点、进行中的已用时间 ---------- */
 .srow .ux-unread{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .srow .stime[data-ux]{color:var(--run);opacity:1;font-weight:500}
+
+/* ---------- 12-02：打开未读对话时，“以下是你离开后的新内容”分隔线 ---------- */
+.new-since{display:flex;align-items:center;gap:10px;margin:18px 0 10px;color:var(--accent);font-size:12px;font-weight:500;letter-spacing:.2px}
+.new-since::before,.new-since::after{content:'';flex:1;height:1px;background:color-mix(in srgb,var(--accent) 40%,transparent)}

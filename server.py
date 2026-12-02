@@ -584,6 +584,9 @@ class Conv:
         if not it.get('id'):
             self.n += 1
             it['id'] = 'i%d' % self.n
+        at = getattr(self, 'at', None)
+        if at and 'at' not in it:
+            it['at'] = round(at, 3)  # 12-02：这条记录的时间（秒），界面按它找“你离开后的新内容”
         self.items.append(it)
         out['new'].append(it)
 
@@ -597,6 +600,7 @@ class Conv:
 
     def feed(self, r, out, off=None):
         typ, t = r.get('type'), ts_of(r)
+        self.at = t
         if typ == 'attachment':
             # 回复进行中发的消息：CLI 在下一步工具结果时把它插进当前回复，记录成 queued_command 附件，不是普通用户消息
             a = r.get('attachment')

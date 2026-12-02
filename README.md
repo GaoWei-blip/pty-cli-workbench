@@ -361,6 +361,7 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 .venv/bin/python -I tests/test_prov_agents.py
 .venv/bin/python -I tests/test_agy_relogin.py
 .venv/bin/python -I tests/test_seen_sync.py       # 已读状态存后台
+.venv/bin/python -I tests/test_live_text.py       # 实时预览：从终端屏幕取正文（简报行、进行中的工具）
 .venv/bin/python -I tests/test_codex_balance.py   # Codex 第三方服务余额、套餐窗口、实际花费
 .venv/bin/python -I tests/test_codex_price.py     # Codex 按量付费的费用估算
 .venv/bin/python -I tests/test_claude_relay.py    # Claude 中转额度查询（假接口，不联网）

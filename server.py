@@ -1156,6 +1156,9 @@ def panel_col(screen):
 LIVE_BLOCK_RE = re.compile(r'^\s*(?:[-*•]\s|\d+[.)、]\s?|#{1,6}\s|>|\||```)')
 
 
+LIVE_LABEL_RE = re.compile(r'[\s\xa0]*·[\s\xa0]*summary[\s\xa0]*$')  # CLI 2.1+ 的进度简报：“⏺ 正文 · summary”
+
+
 def live_text(lines, top, cols=None):
     """回复生成中：取输入框上方最后一个 ⏺ 开头的正文块（屏幕上正在逐字出现的内容），工具调用块不取。"""
     # 回复进行中排队的消息显示在输入框正上方（❯ 消息 … ctrl+x ctrl+s to send now），先跳过这一块
@@ -1191,28 +1194,40 @@ def live_text(lines, top, cols=None):
         first = lines[start][1:].strip()
     if not first or TOOL_LINE_RE.match(first) or TOOL_SUM_RE.match(first):
         return ''
-    out, prev_full = [], False
+    out, prev_w = [], 0
     for i in range(start, top):
         raw = lines[i]
         # 正文续行和折行都缩进两格；顶格的（下一块、✻ 完成行、❯ 提问）说明这一块结束了
         if raw.strip().startswith('⎿'):
-            return ''  # ⏺ 下面紧跟 ⎿ 的是工具块（进行中的工具标题就是它的说明文字），不是正文
+            # ⏺ 下面紧跟 ⎿ 的是工具块（进行中的工具标题就是它的说明文字），不是正文。
+            # 12-02：正文后空一行、再是“  说明文字 / ⎿ 命令”的是进行中的工具（CLI 的简报行后面常这样）：正文到那个空行为止
+            if '' in out:
+                j = len(out) - 1 - out[::-1].index('')
+                if any(x.strip() for x in out[:j]):
+                    del out[j:]
+                    break
+            return ''
         if i > start and ((raw.strip() and not raw.startswith(' ')) or SPIN_LINE_RE.match(raw) or EFFORT_RE.search(raw)
                           or TOOL_SUM_RE.match(raw.strip())):
             break
         txt = first if i == start else (raw[2:] if raw.startswith('  ') else raw).rstrip()
         if not txt.strip():
             out.append('')
-            prev_full = False
+            prev_w = 0
             continue
-        # 自动折行接回去：上一行接近写满（CLI 在空格处折行，不一定顶到边），这一行又不是新的列表项或标题
-        if prev_full and out and out[-1] and not LIVE_BLOCK_RE.match(txt):
+        # 自动折行接回去：上一行接近写满（CLI 在空格处折行，不一定顶到边），这一行又不是新的列表项或标题。
+        # 12-02：中文没有空格，CLI 把整句当一个“词”挪到下一行，上一行会很短（实录：“…干线 3000”+“m）。接下来…”）：
+        # 上一行加上这一行开头的第一个“词”放不下一行的，也是折行
+        lim = (cols or COLS) * 0.6
+        full = prev_w >= lim or (prev_w > 0 and prev_w + wcswidth(txt.lstrip().split(' ', 1)[0]) > lim)
+        if full and out and out[-1] and not LIVE_BLOCK_RE.match(txt):
             sep = ' ' if re.search(r'[A-Za-z0-9,.;:!?)]$', out[-1]) and re.match(r'\s*[A-Za-z0-9(`"]', txt) else ''
             out[-1] += sep + txt.lstrip()
         else:
             out.append(txt)
-        prev_full = wcswidth(raw) >= (cols or COLS) * 0.6
+        prev_w = wcswidth(raw)
     s = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip()
+    s = LIVE_LABEL_RE.sub('', s)  # 12-02：CLI 回复过程中的简报行末尾带“· summary”标签（CLI 的界面文字，不是正文），去掉
     return s[-6000:]
 
 

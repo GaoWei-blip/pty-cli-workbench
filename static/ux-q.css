@@ -13,8 +13,7 @@
 .st-grp{margin:0 0 10px}
 #projects .st-head{display:flex;align-items:center;gap:6px;padding:6px 10px 2px 12px;color:var(--dim);font-size:11.5px;font-weight:600;letter-spacing:.04em;user-select:none;-webkit-user-select:none}
 .st-n{min-width:16px;height:16px;padding:0 5px;border-radius:8px;background:color-mix(in srgb,var(--fg) 8%,transparent);color:var(--muted);font-size:10.5px;line-height:16px;text-align:center;letter-spacing:0}
-.st-need .st-head{color:var(--accent)}
-.st-need .st-n{background:var(--accent);color:#fff}
+.st-needn{margin-left:auto;padding:0 7px;height:17px;border-radius:9px;background:var(--accent);color:#fff;font-size:10.5px;font-weight:600;line-height:17px;letter-spacing:0}
 
 /* 行：标题一行，第二行小字。悬停、当前、多选的底色画在整条（两行）上：
    原来画在标题那一行（.srow），第二行用负边距贴上去，会被当前行的底板盖住一截 */
@@ -36,6 +35,13 @@
 .st-k-ask{color:var(--accent)}
 .st-k-remind{color:var(--amber,#c27c1a)}
 .st-k-run{color:var(--run)}
+.st-k-intr,.st-k-done{color:var(--accent)}  /* 需要你的状态字都带颜色（不用底色：几条挨着会连成一大块） */
+.st-item .ux-resume{display:none}  /* ux-e.js 的“可继续”：第二行已经写了“已中断”，行上有“继续” */
+#projects .st-item .st-go{flex:none;height:20px;margin-left:6px;padding:0 8px;border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);border-radius:6px;
+  background:transparent;color:var(--accent);font:inherit;font-size:11.5px;font-weight:500;line-height:18px;cursor:pointer}
+#projects .st-item .st-go:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+#projects .st-item .st-go:disabled{opacity:.5;cursor:default}
+#projects .st-item .st-go:focus-visible{outline:2px solid var(--ring,var(--accent));outline-offset:1px}
 .st-late{color:var(--amber,#c27c1a);font-weight:500}
 .st-curk{color:var(--fg2,var(--fg))}
 
@@ -43,6 +49,7 @@
 #projects .st-item .sdot.st-dot{display:block;visibility:hidden;width:7px;height:7px;border-radius:50%;background:transparent;box-shadow:none;animation:none}
 #projects .st-item .sdot.st-dot.st-d-ask{visibility:visible;background:var(--accent)}
 #projects .st-item .sdot.st-dot.st-d-done{visibility:visible;box-shadow:inset 0 0 0 1.5px var(--accent)}
+#projects .st-item .sdot.st-dot.st-d-intr{visibility:visible;width:6px;height:6px;margin:0 .5px;border-radius:1.5px;background:var(--accent)}  /* 被中断：实心方块（停住了） */
 #projects .st-item .sdot.st-dot.st-d-remind{visibility:visible;width:6px;height:6px;margin:0 .5px;border-radius:1.5px;background:var(--amber,#c27c1a);transform:rotate(45deg)}
 #projects .st-item .sdot.st-dot.st-d-live{visibility:visible;background:color-mix(in srgb,var(--dim) 70%,transparent)}  /* 进行中但空闲：灰点，和回复中的橙色呼吸点区分 */
 #projects .st-item .sdot.st-dot.st-d-run{visibility:visible;background:var(--run);animation:cwbBreathe 1.8s ease-in-out infinite}

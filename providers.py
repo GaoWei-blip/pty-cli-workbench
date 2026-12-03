@@ -918,6 +918,7 @@ def merge_projects(res):
         g['sessions'].append({'sid': c.sid, 'title': names.get(c.sid) or c.title(), 'mtime': c.mtime, 'archived': c.sid in archived,
                               'renamed': c.sid in names, 'pinned': pinned.index(c.sid) + 1 if c.sid in pinned else 0, 'wt': None,
                               'done_at': NS['MARKS']['done_at'].get(c.sid, 0), 'resumable': c.sid in NS['MARKS']['interrupted'],
+                              'intr_at': (NS['MARKS']['interrupted'].get(c.sid) or {}).get('t', 0),
                               'seen_at': NS['seen_of'](c.sid),  # 11-29：看过的时间（后台记，各设备同步，见 server.mark_seen）
                               'running': alive, 'busy': bool(c.busy), 'attention': att, 'prov': c.prov,
                               'provLabel': LABEL.get(c.prov, c.prov)})

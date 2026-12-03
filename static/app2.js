@@ -621,6 +621,7 @@ function paletteItems(q) {
     {label: '打开审阅面板', fn: () => openPane('review')}, {label: '查看子代理任务', fn: () => openPane('tasks')},
     {label: '定时任务', fn: () => openPane('sched')}, {label: '扩展', fn: () => openPane('ext')},
     ...(p ? [{label: '本项目新对话默认设置…', fn: () => projectDefaults(p)}] : []),
+    ...(C.queueCmds ? C.queueCmds() : []),  // 12-03：下一个需要你的对话、回到上一个对话、左栏排列方式（ux-q.js）
     ...S.models.list.map(m => ({label: '切换模型：' + m.label, fn: () => C.control({model: m.id})})),
     ...[['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'], ['max', '最高']].map(([v, l]) => ({label: '思考强度：' + l, fn: () => C.control({effort: v})})),
     ...Object.entries(MODE_LABEL).filter(([v]) => v !== 'default').map(([v, l]) => ({label: '权限模式：' + l, fn: () => C.control({mode: v})})),

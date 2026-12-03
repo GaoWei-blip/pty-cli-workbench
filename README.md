@@ -364,6 +364,8 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 .venv/bin/python -I tests/test_agy_relogin.py
 .venv/bin/python -I tests/test_seen_sync.py       # 已读状态存后台
 .venv/bin/python -I tests/test_live_text.py       # 实时预览：从终端屏幕取正文（简报行、进行中的工具）
+.venv/bin/python -I tests/test_leftover.py        # 被中断时 CLI 退回输入框的旧消息：下一条发之前先清掉
+.venv/bin/python -I tests/test_sleeps.py          # 电脑睡眠的时段：用时扣掉睡着的部分（电源日志、重叠时段）
 .venv/bin/python -I tests/test_codex_balance.py   # Codex 第三方服务余额、套餐窗口、实际花费
 .venv/bin/python -I tests/test_codex_price.py     # Codex 按量付费的费用估算
 .venv/bin/python -I tests/test_claude_relay.py    # Claude 中转额度查询（假接口，不联网）

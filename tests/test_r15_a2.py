@@ -67,6 +67,9 @@ class FakeR:
     def screen_lines(self):
         return list(self.lines)
 
+    def clear_leftover(self):  # 12-03：被中断退回输入框的旧消息（这里的屏幕没有）
+        return False
+
     def write(self, b):
         self.written.append(b)
         if self.on_write:

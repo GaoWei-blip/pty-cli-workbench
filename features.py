@@ -1733,7 +1733,13 @@ def pl_details(p):
     if hit and hit[0] == key:
         return hit[1]
     try:
-        rc, out, err = pl_exec(['plugin', 'details', p['id']], p.get('project') or home(), PL_TIMEOUT['details'])
+        proj = p.get('project') or ''
+        if proj and not os.path.isdir(proj) and p['path'] and os.path.isdir(p['path']):
+            # 12-03：只装在某个项目里、那个项目文件夹已经删了：CLI 在别处找不到它，按安装目录从磁盘加载（--plugin-dir 要写在子命令前，用短名）
+            args = ['--plugin-dir', p['path'], 'plugin', 'details', p['id'].split('@')[0]]
+        else:
+            args = ['plugin', 'details', p['id']]
+        rc, out, err = pl_exec(args, proj or home(), PL_TIMEOUT['details'])
     except ValueError:
         return None
     d = pl_parse_details(out)

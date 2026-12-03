@@ -15,7 +15,8 @@
   {"t":"turn_end", ...}       一轮结束：用量和时间，按调研文档（r16/research/多智能体与用量-调研与设计.md 第 7 节）的约定：
       ts、turnId、provider、model、effort、startedAt、firstTokenAt、endedAt（毫秒）、status（completed / interrupted / failed）、
       error{kind,text}、usage{input,cachedInput,cacheWrite,output,reasoning}、usageSrc、ctx{used,size}、cost{amount,currency,src}；
-      拿不到的字段不写（不写 0）。另加 uid（这一轮的用户消息条目）、why（中断原因 user / shutdown / other）、stopReason（原生结束原因）
+      拿不到的字段不写（不写 0）。另加 uid（这一轮的用户消息条目）、why（中断原因 user / shutdown / other）、stopReason（原生结束原因）、
+      sleptSecs（12-03：开始到结束之间电脑睡着的秒数，有才写；界面上的用时已扣掉）
 
 server.py 只加了一行挂接（import 后 setup(globals())）。这里通过替换 API 表里的处理函数接管这两家对话的接口，
 其余对话原样交给原来的函数；另外包了 load_marks（启动时补中断标记）。
@@ -295,7 +296,7 @@ class PConv:
         alive = bool(self.attached or self.busy or self.queue)
         return {'alive': alive, 'ready': True, 'busy': bool(self.busy), 'spinner': self.spin if self.busy else '', 'status': '',
                 'mode': o.get('mode') or 'default', 'effort': o.get('effort') or '', 'dialog': None,
-                'attention': self.attention(), 'sid': self.sid, 'turn': bool(self.busy), 'notice': '', 'since': self.since,
+                'attention': self.attention(), 'sid': self.sid, 'turn': bool(self.busy), 'notice': '', 'since': NS['SL'].eff_since(self.since),
                 'dirs': [], 'done_at': NS['MARKS']['done_at'].get(self.sid, 0), 'ctx': None, 'pending': None,
                 'live': lv, 'liveFrom': frm, 'liveEnd': len(self.live) if lv else 0, 'bg': 0, 'exit': None, 'prov': self.prov,
                 'provLabel': LABEL.get(self.prov, self.prov), 'queued': len(self.queue),
@@ -371,7 +372,8 @@ class PConv:
         t1 = ended or now()
         u = {k: v for k, v in (tr.get('usage') or {}).items() if k in USAGE_FIELDS and isinstance(v, int)}
         ctx = tr.get('ctx') or self.ctx or {}
-        st = {'secs': max(0, round(t1 - tr['t0'])), 'out': u.get('output') or 0, 'ctx': ctx.get('used') or 0}
+        slept = NS['SL'].slept(tr['t0'], t1)  # 12-03：这一轮里电脑睡着的时间（合盖时请求停在半路），用时里扣掉
+        st = {'secs': max(0, round(t1 - tr['t0'] - slept)), 'out': u.get('output') or 0, 'ctx': ctx.get('used') or 0}
         self.patch(tr['uid'], stat=st)
         row = {'t': 'turn_end', 'ts': ms(now()), 'turnId': tr.get('native') or tr['uid'], 'provider': self.prov,
                'model': tr.get('model'), 'effort': tr.get('effort'), 'startedAt': ms(tr['t0']),
@@ -384,6 +386,8 @@ class PConv:
         row = {k: v for k, v in row.items() if v is not None or k == 'usageSrc'}  # 拿不到的不写（不写 0）；usageSrc 按约定可以是 null
         if isinstance(row.get('ctx'), dict):
             row['ctx'] = {k: v for k, v in row['ctx'].items() if v is not None}
+        if slept >= 1:
+            row['sleptSecs'] = round(slept)  # 12-03：开始到结束之间电脑睡着的秒数（用时统计可扣掉）
         if ended:
             row['endedAtEstimated'] = True  # server 重启后补记的：结束时间取记录文件最后修改的时间
         if tr.get('trigger'):
@@ -965,6 +969,7 @@ def setup(ns):
     prov_codex.NS = prov_acp.NS = ns
     ADAPTERS['codex'] = prov_codex.CodexAdapter()
     ADAPTERS['agy'] = prov_acp.AcpAdapter()
+    ns['SL'].on_wake(lambda gap: [c.push_state() for c in list(CONVS.values()) if c.busy])  # 12-03：醒来后正在跑的对话计时更正
 
     mine = {'open': api_open, 'page': api_page, 'send': api_send, 'interrupt': api_interrupt, 'send-now': api_send_now,
             'unqueue': api_unqueue, 'stop': api_stop, 'control': api_control, 'delete': api_delete,

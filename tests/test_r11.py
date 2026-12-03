@@ -33,7 +33,7 @@ def test_paste():
     # _flush 实际写进伪终端的字节
     r = S.Runner.__new__(S.Runner)
     got = []
-    r.queue, r.sending, r.state = [(evil, ['/tmp/a\x1b[201~b.png'], False)], False, {'busy': False, 'alive': True}
+    r.queue, r.sending, r.state, r.sent = [(evil, ['/tmp/a\x1b[201~b.png'], False)], False, {'busy': False, 'alive': True}, []
     r.write, r.analyze, r.key = got.append, (lambda force=False: None), (lambda n: None)
     real = S.time.sleep
     S.time.sleep = lambda x: real(min(x, 0.01))

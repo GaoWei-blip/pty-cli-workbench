@@ -35,6 +35,7 @@
 .st-k{font-weight:500;color:var(--muted)}
 .st-k-ask{color:var(--accent)}
 .st-k-remind{color:var(--amber,#c27c1a)}
+.st-k-run{color:var(--run)}
 .st-late{color:var(--amber,#c27c1a);font-weight:500}
 .st-curk{color:var(--fg2,var(--fg))}
 
@@ -42,7 +43,8 @@
 #projects .st-item .sdot.st-dot{display:block;visibility:hidden;width:7px;height:7px;border-radius:50%;background:transparent;box-shadow:none;animation:none}
 #projects .st-item .sdot.st-dot.st-d-ask{visibility:visible;background:var(--accent)}
 #projects .st-item .sdot.st-dot.st-d-done{visibility:visible;box-shadow:inset 0 0 0 1.5px var(--accent)}
-#projects .st-item .sdot.st-dot.st-d-remind{visibility:visible;width:6px;height:6px;border-radius:1.5px;background:var(--amber,#c27c1a);transform:rotate(45deg)}
+#projects .st-item .sdot.st-dot.st-d-remind{visibility:visible;width:6px;height:6px;margin:0 .5px;border-radius:1.5px;background:var(--amber,#c27c1a);transform:rotate(45deg)}
+#projects .st-item .sdot.st-dot.st-d-live{visibility:visible;background:color-mix(in srgb,var(--dim) 70%,transparent)}  /* 进行中但空闲：灰点，和回复中的橙色呼吸点区分 */
 #projects .st-item .sdot.st-dot.st-d-run{visibility:visible;background:var(--run);animation:cwbBreathe 1.8s ease-in-out infinite}
 
 .st-later .st-item{opacity:.75}

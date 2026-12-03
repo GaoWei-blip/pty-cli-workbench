@@ -4,7 +4,9 @@
    - 左栏顶部一个切换：按状态 / 按项目（记在 localStorage cwb.q.mode，默认按状态）。搜索或用筛选菜单时照旧显示项目树。
    - 按状态：跨项目的扁平列表，四段——
        需要你：等确认（s.attention 或有挂起的授权）在前，跑完未读、到点的提醒在后；每段先来先到，新来的排到段尾，不来回跳
-       进行中：按第一次看到它在跑的时间排
+       进行中：正在回复的，加上最近一小时内有动静的（刚发过消息、刚回复完、刚从“需要你”处理完）——你正在来回推进的对话都留在上面，
+             不会一看完就掉进“最近”；按进入这一段的先后排，回复中和空闲来回切换不跳位置；超过一小时没动静才退到“最近”。
+             （后台进程空闲时不马上退出，“进程开着”不代表在推进，所以按最后活动时间判断）
        最近：其余对话按最后活动时间（置顶的在前），先列 12 个，可展开
        稍后：设了稍后提醒、还没到点的，排在最后，写着几点回来
      行复用 app.js 的 sessionRow（点击、右键、多选、未读点、提供方标识都一样），标题后带项目名。
@@ -26,12 +28,14 @@ const ls = {
 ls.set('more', null);  // 原来左栏卡片“展开其余”的状态，不再用
 
 const RECENT = 12;
+const ACTIVE = 3600;  // 最后一次动静在这么久以内：算“进行中”
 const V = {
   mode: ls.get('mode', 'status') === 'project' ? 'project' : 'status',
   enter: ls.get('enter', {}) || {},    // sid → 第一次看到它等确认的时间（秒）
   snooze: ls.get('snooze', {}) || {},  // sid → {until, at, done, att}：到点时间、设的时间、当时的 done_at、当时是否在等确认
   remind: ls.get('remind', {}) || {},  // sid → 到点了、还没打开的提醒
-  busyAt: {}, sticky: '', stickyWhy: '', idx: 0, origin: '', prev: '', moreRecent: false,
+  active: ls.get('active', {}) || {},  // sid → 进入“进行中”的时间（排序用，先来先到）
+  sticky: '', stickyWhy: '', idx: 0, origin: '', prev: '', moreRecent: false,
   need: [], sig: '',
 };
 const save = k => ls.set(k, V[k]);
@@ -43,7 +47,7 @@ const filtering = () => !!(S.filter || '').trim() || !!C.sideFilter;
 /* ---------- 分段 ---------- */
 function collect() {
   const t = now(), perms = permSids(), need = [], busy = [], recent = [], later = [], alive = new Set();
-  const ch = {enter: false, snooze: false, remind: false};
+  const ch = {enter: false, snooze: false, remind: false, active: false};
   for (const p of S.projects || []) {
     if (p.hidden) continue;
     for (const s of p.sessions || []) {
@@ -57,19 +61,22 @@ function collect() {
       }
       if (att) { if (!V.enter[s.sid]) { V.enter[s.sid] = t; ch.enter = true; } }
       else if (V.enter[s.sid]) { delete V.enter[s.sid]; ch.enter = true; }
-      if (s.busy) { if (!V.busyAt[s.sid]) V.busyAt[s.sid] = t; } else delete V.busyAt[s.sid];
-      const x = {s, p};
+      const last = Math.max(s.mtime || 0, s.done_at || 0);
+      if (s.busy || (last && t - last < ACTIVE)) { if (!V.active[s.sid]) { V.active[s.sid] = s.busy ? t : last; ch.active = true; } }
+      else if (V.active[s.sid]) { delete V.active[s.sid]; ch.active = true; }
+      const x = {s, p, last};
       if (V.snooze[s.sid] && !cur) later.push(Object.assign(x, {why: 'later', t: V.snooze[s.sid].until}));
       else if (att) need.push(Object.assign(x, {why: 'ask', t: V.enter[s.sid]}));
-      else if (s.busy) busy.push(Object.assign(x, {why: 'run', t: V.busyAt[s.sid]}));
+      else if (s.busy) busy.push(Object.assign(x, {why: 'run', t: V.active[s.sid] || t}));
       else if (unread(s.sid)) need.push(Object.assign(x, {why: 'done', t: s.done_at || s.mtime || t}));
       else if (V.remind[s.sid]) need.push(Object.assign(x, {why: 'remind', t: V.remind[s.sid]}));
       else if (cur && V.sticky === s.sid) need.push(Object.assign(x, {why: V.stickyWhy || 'done', t: s.done_at || s.mtime || t}));
+      else if (V.active[s.sid]) busy.push(Object.assign(x, {why: 'live', t: V.active[s.sid]}));
       else recent.push(Object.assign(x, {why: 'idle', t: s.mtime || 0}));
     }
   }
   if (S.projects && S.projects.length) {
-    for (const k of ['enter', 'snooze', 'remind']) for (const sid of Object.keys(V[k])) if (!alive.has(sid)) { delete V[k][sid]; ch[k] = true; }
+    for (const k of ['enter', 'snooze', 'remind', 'active']) for (const sid of Object.keys(V[k])) if (!alive.has(sid)) { delete V[k][sid]; ch[k] = true; }
   }
   for (const k of Object.keys(ch)) if (ch[k]) save(k);
   const rank = {ask: 0, done: 1, remind: 1};
@@ -108,7 +115,7 @@ function short(sec) {  // 和左栏原来的时间一样：今天 hh:mm，今年
   return (d.getFullYear() === n.getFullYear() ? '' : d.getFullYear() + '-') + `${d.getMonth() + 1}-${pad(d.getDate())}`;
 }
 /* 12-03 排版：标题一行只放标题（左栏窄，状态标签和项目名挤在标题行会把标题截掉）；
-   状态用左边固定位置的点（实心蓝＝等确认、空心蓝＝已完成、橙色菱形＝提醒、橙色呼吸点＝进行中，其余留空位），所有标题从同一条线开始；
+   状态用左边固定位置的点（实心蓝＝等确认、空心蓝＝已完成、橙色菱形＝提醒、橙色呼吸点＝回复中、灰点＝进行中但空闲，其余留空位），所有标题从同一条线开始；
    第二行小字：状态 · 等了多久 · 项目 · 提供方（最近：时间 · 项目）。右侧时间列只留给“进行中”的已跑时长（ux-c.js 填）。
    外面包一层：ux-w.js 会把子任务挪到同一容器里的父对话下面，包一层后这里的行不会被挪走 */
 function row(x) {
@@ -123,7 +130,9 @@ function row(x) {
     bits.push([TAG[x.why], 'st-k st-k-' + x.why]);
     if (cur) bits.push(['正在看', 'st-curk']);
     else { const a = t - x.t; bits.push([age(a), LATE[x.why] && a > LATE[x.why] ? 'st-late' : '']); }
-  } else if (x.why === 'later') bits.push(['到 ' + clock(x.t) + ' 提醒', '']);
+  } else if (x.why === 'run') bits.push(['回复中', 'st-k st-k-run']);
+  else if (x.why === 'live') { const a = t - (x.last || t); bits.push(['空闲', 'st-k'], [a < 60 ? '刚刚' : age(a) + '前', '']); }  // 一小时内有过动静，轮到你或者先放着
+  else if (x.why === 'later') bits.push(['到 ' + clock(x.t) + ' 提醒', '']);
   else if (x.why === 'idle') bits.push([short(x.s.mtime), '']);
   bits.push([x.p.name || '', ''], [PROV[x.s.prov] || '', '']);
   const sub = document.createElement('div');
@@ -260,7 +269,7 @@ C.sessionMenuExtra = s => {
 /* ---------- 接入 ---------- */
 const sigOf = c => [c.need.map(x => x.s.sid + x.why + (x.s.title || '')).join(','), c.busy.map(x => x.s.sid).join(','),
   c.later.map(x => x.s.sid).join(','), c.recent.slice(0, V.moreRecent ? 9999 : RECENT).map(x => x.s.sid).join(','),
-  c.need.map(x => Math.floor((now() - x.t) / 60)).join(','), S.cur].join('|');
+  c.need.map(x => Math.floor((now() - x.t) / 60)).join(','), c.busy.map(x => x.why + Math.floor((now() - (x.last || 0)) / 60)).join(','), S.cur].join('|');
 // 排在已有 onSide 链的最前面：先换成按状态的列表，再让其他模块装饰（未读点、提供方标识、子任务）
 const prevSide = C.onSide;
 C.onSide = (...a) => {

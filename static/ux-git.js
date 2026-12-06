@@ -114,9 +114,38 @@ async function addRepo(p) {
 }
 function selectRepo(project, cwd) {
   store.set(selectedKey(project), cwd);
-  C.openGitReview(cwd);
+  C.openGitReview(cwd, project);
   drawHosts();
 }
+let sendingCommit = false;
+C.sendGitCommit = async cwd => {
+  if (sendingCommit || S.loading) return;
+  const R = C.pane.R;
+  const project = (S.projects || []).find(p => p.cwd === R.gitProject) ||
+    (!R.gitCwd && currentProject()) || (S.projects || []).filter(p => inside(cwd, p.cwd)).sort((a, b) => b.cwd.length - a.cwd.length)[0];
+  const wt = /\/\.claude\/worktrees\/([^/]+)/.exec(cwd.slice(project?.cwd.length || 0))?.[1] || null;
+  const sessions = (project?.sessions || []).filter(s => !s.archived && (s.wt || null) === wt).sort((a, b) => b.mtime - a.mtime);
+  // 同项目优先续接当前对话，工作树只匹配自己的对话。
+  const current = sessions.find(s => s.sid === S.cur);
+  const fresh = S.cur && S.cwd === (wt ? project?.cwd + '/.claude/worktrees/' + wt : project?.cwd) &&
+    !(project?.sessions || []).some(s => s.sid === S.cur);
+  const sid = (!R.gitCwd && S.cur) || current?.sid || (fresh && S.cur) || sessions[0]?.sid;
+  sendingCommit = true;
+  try {
+    let target = sid;
+    if (sid && sid !== S.cur) await C.openSession(sid);
+    else if (!sid) {
+      const previous = S.cur;
+      const d = await C.api('new', {cwd: wt ? cwd : (project?.cwd || cwd)});
+      if (S.cur !== previous || S.loading) return;
+      target = d.sid;
+      C.toggleProject(d.cwd, true); C.load(d); store.set('last', d.sid); C.refreshSide(true);
+    }
+    if (S.cur !== target || S.loading) return;
+    await C.sendText(`请检查仓库 ${cwd} 当前未提交的改动，写好提交说明后提交。不要推送。`);
+  } catch (e) { C.toast(e.message); }
+  finally { sendingCommit = false; }
+};
 C.projectGit = p => {
   const root = document.createElement('div'); root.className = 'project-git'; root.dataset.gitProject = p.cwd;
   draw(root);

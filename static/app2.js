@@ -7,11 +7,12 @@ const ls = {get(k, d) { try { const v = localStorage.getItem('cwb2.' + k); retur
   set(k, v) { try { localStorage.setItem('cwb2.' + k, JSON.stringify(v)); } catch {} }};
 const R = {tab: ls.get('tab', 'review'), preview: null, review: null, open: {}, comments: [], diffs: {}, checked: {}, tasks: [], scheds: [], ext: null};
 R.gitCwd = '';
+R.gitProject = '';
 const reviewCwd = () => R.gitCwd || (C.sessionGitCwd && C.sessionGitCwd()) || S.cwd;
 function resetGitReview() { R.review = null; R.diffs = {}; R.checked = {}; R.open = {}; R.comments = []; }
 C.reviewCwd = reviewCwd;
-C.setGitReview = cwd => { if (R.gitCwd !== (cwd || '')) { R.gitCwd = cwd || ''; resetGitReview(); } };
-C.openGitReview = cwd => C.openReview ? C.openReview({scope: 'git', cwd}) : (C.setGitReview(cwd), openPane('review'));
+C.setGitReview = (cwd, project) => { R.gitProject = project || ''; if (R.gitCwd !== (cwd || '')) { R.gitCwd = cwd || ''; resetGitReview(); } };
+C.openGitReview = (cwd, project) => C.openReview ? C.openReview({scope: 'git', cwd, project}) : (C.setGitReview(cwd, project), openPane('review'));
 const pane = $('#rpane'), body = $('#rbody');
 const base = p => (p || '').split('/').filter(Boolean).pop() || p;
 const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -170,7 +171,7 @@ function renderReview() {
     `<div class="rv-head"><span class="branch">⎇ ${esc(d.branch)}</span><span class="sync" title="同步状态基于上次拉取">${esc(sync.trim() || (d.upstream ? '已同步' : ''))}</span><span class="grow"></span>` +
     `<button class="btn small" data-a="refresh">刷新</button></div>` +
     `<div class="git-review-meta">${esc(d.upstream_name || '未关联上游')}${d.upstream ? ' · 基于上次拉取' : ''}${d.unborn ? ' · 暂无提交' : ''}</div>` +
-    `<div class="racts"><button class="btn small primary" data-a="commit"${files.length && !counts.conflicts ? '' : ' disabled'}>提交…</button><button class="btn small" data-a="claude"${files.length && S.cur ? '' : ' disabled'}>让 Claude 提交</button>` +
+    `<div class="racts"><button class="btn small primary" data-a="commit"${files.length && !counts.conflicts ? '' : ' disabled'}>提交…</button><button class="btn small" data-a="claude"${files.length ? '' : ' disabled'}>让 Claude 提交</button>` +
     `<button class="btn small" data-a="push"${d.detached || d.unborn ? ' disabled' : ''}>推送</button>${isGh ? '<button class="btn small" data-a="pr">发起合并请求</button>' : ''}</div>` +
     (R.comments.length ? `<div class="rv-cm">审阅意见 ${R.comments.length} 条<span class="grow"></span><button class="btn small primary" data-a="sendcm">发给 Claude</button><button class="btn small" data-a="clearcm">清空</button></div>` : '') +
     (files.length ? `<div class="git-review-total">${esc(counts.files || files.length)} 项改动 <b class="a">+${stats[0]}</b> <b class="d">−${stats[1]}</b>${d.more ? ' · 行数仅统计已列出的文件' : ''}</div>` : '') +
@@ -247,7 +248,7 @@ async function reviewAct(a, d) {
     const inp = $('#input'); inp.value = (inp.value.trim() ? inp.value.replace(/\s+$/, '') + '\n\n' : '') + txt; inp.dispatchEvent(new Event('input')); inp.focus();
     R.comments = []; renderReview(); toast('已填入输入框，确认后发送');
   } else if (a === 'clearcm') { R.comments = []; renderReview(); }
-  else if (a === 'claude') C.sendText(`请检查仓库 ${d.top} 当前未提交的改动，写好提交说明后提交。不要推送。`);
+  else if (a === 'claude') C.sendGitCommit(d.top);
   else if (a === 'commit') {
     const paths = d.files.filter(f => R.checked[f.path]).map(f => f.path);
     if (!paths.length) { toast('先勾选要提交的文件'); return; }

@@ -96,6 +96,30 @@ try {
   assert.equal(await evaluate("document.querySelector('.rv-diff').textContent.includes('web change')"),false);
   console.log('通过：无对话查看仓库；切换仓库后同名文件差异不串仓库');
 
+  // 点击真实按钮，但替换 AI 发送和新建接口，避免启动 CLI 或提交改动。
+  assert.equal(await evaluate("document.querySelector('.racts [data-a=claude]').disabled"),false);
+  await evaluate(`(() => {
+    const originalApi = CWB.api, originalSend = CWB.sendText;
+    window.commitCalls = [];
+    window.restoreCommitTest = () => { CWB.api = originalApi; CWB.sendText = originalSend; CWB.clearMain(); };
+    CWB.api = async (name, body) => {
+      if (name !== 'new') return originalApi(name, body);
+      commitCalls.push(['new', body.cwd]);
+      return {sid:'commit-target', cwd:body.cwd, title:'提交目标', items:[], opts:{}};
+    };
+    CWB.sendText = async text => commitCalls.push(['send', CWB.S.cur, text]);
+    CWB.S.cur = 'unrelated'; CWB.S.cwd = '/unrelated';
+    document.querySelector('.racts [data-a=claude]').click();
+  })()`);
+  await wait("window.commitCalls?.some(c=>c[0]==='send')");
+  const commitCalls = await evaluate('window.commitCalls');
+  assert.deepEqual(commitCalls[0],['new',fx.project]);
+  assert.equal(commitCalls[1][1],'commit-target');
+  assert.ok(commitCalls[1][2].includes(fx.api));
+  assert.ok(commitCalls[1][2].endsWith('不要推送。'));
+  await evaluate('restoreCommitTest()');
+  console.log('通过：真实按钮按仓库所属项目新建并发送，不发送到无关对话');
+
   // 已有提交行为也必须作用于选中仓库，而不是空的/父级对话目录。
   await select(fx.web);
   await evaluate("document.querySelector('.racts [data-a=commit]').click()");

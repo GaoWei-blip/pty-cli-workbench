@@ -184,7 +184,7 @@ function reviewTab() {
 }
 C.paneTabs = Object.assign(C.paneTabs || {}, {review: reviewTab});
 C.openReview = (o = {}) => {
-  C.setGitReview(o.cwd || '');
+  C.setGitReview(o.cwd || '', o.project);
   if (o.cwd) { P.open('review'); return; }
   if (!S.cur) return;
   if (V.sid !== S.cur) resetV();

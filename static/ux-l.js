@@ -97,8 +97,14 @@ function normSet(x) { const files = normFiles(x); return {uuid: x && x.uuid, fil
   del: x && x.del != null ? +x.del || 0 : files.reduce((a, f) => a + f.del, 0), n: files.length, expired: !!(x && x.expired)}; }
 
 /* app2.js 的 git 审阅据此决定画不画；拿不到“按轮改动”时返回 null，git 审阅照旧 */
-C.reviewScope = () => (V.sid === S.cur && V.data ? V.scope : null);
+C.reviewScope = () => R.gitCwd ? 'git' : (V.sid === S.cur && V.data ? V.scope : null);
 C.reviewTop = el => {
+  if (R.gitCwd) {
+    el.insertAdjacentHTML('afterbegin', `<div class="lx-rvtop"><span>仓库 · 未提交</span>${S.cur ? '<button type="button" class="btn small" data-git-back>返回对话审阅</button>' : ''}</div>`);
+    const back = el.querySelector('[data-git-back]');
+    if (back) back.onclick = () => C.openReview();
+    return;
+  }
   if (V.sid !== S.cur || !V.data || V.scope !== 'git') return;
   const h = topHtml(); if (!h) return;
   el.insertAdjacentHTML('afterbegin', h);
@@ -141,12 +147,13 @@ function pick() {
   }
 }
 async function loadChanges(quiet) {
-  const sid = S.cur, cwd = S.cwd, seq = ++V.seq;
+  if (R.gitCwd) return;
+  const sid = S.cur, cwd = C.reviewCwd(), seq = ++V.seq;
   if (!sid) return;
   if (!V.loaded && !quiet && paneOn('review')) body.innerHTML = `<div class="lx-rv">${emptyBox('', '读取改动…')}</div>`;
   const needGit = V.git == null || V.cwd !== cwd;
   const [c, g] = await Promise.all([call('turn-changes', {sid}), needGit ? call('git-status', {cwd}) : Promise.resolve(null)]);
-  if (seq !== V.seq || sid !== S.cur || V.sid !== sid) return;
+  if (seq !== V.seq || sid !== S.cur || V.sid !== sid || R.gitCwd || cwd !== C.reviewCwd()) return;
   if (g) { V.git = !g.error && !!g.git; V.cwd = cwd; }
   V.loaded = true;
   let changed = false;
@@ -169,6 +176,7 @@ async function loadChanges(quiet) {
   if (paneOn('review') && (changed || V.fresh || before !== V.scope + '|' + V.uuid)) drawReview();
 }
 function reviewTab() {
+  if (R.gitCwd) { P.loadReview(); return; }
   if (!S.cur) { body.innerHTML = `<div class="lx-rv">${emptyBox('', '先打开一个对话')}</div>`; return; }
   if (V.sid !== S.cur) resetV();
   if (V.loaded) { pick(); drawReview(); }
@@ -176,18 +184,26 @@ function reviewTab() {
 }
 C.paneTabs = Object.assign(C.paneTabs || {}, {review: reviewTab});
 C.openReview = (o = {}) => {
+  C.setGitReview(o.cwd || '');
+  if (o.cwd) { P.open('review'); return; }
   if (!S.cur) return;
   if (V.sid !== S.cur) resetV();
   V.req = {scope: ['turn', 'all', 'git'].includes(o.scope) ? o.scope : 'turn', uuid: o.uuid || null};
   if (paneOn('review')) { if (V.loaded) { pick(); drawReview(); } loadChanges(true); }
   else P.open('review');
 };
+C.refreshGitReview = () => {
+  V.git = null;
+  if (!paneOn('review')) return;
+  if (R.gitCwd) P.loadReview(true);
+  else loadChanges(true);
+};
 function drawReview() {
   if (!paneOn('review') || V.sid !== S.cur) return;
   if (!V.data || V.scope === 'git') {  // 没有按轮数据，或选了“未提交”：交给 app2.js；正显示着审阅、又有 git 数据时先不清空，免得闪
     V.fresh = false;
     const showing = !!body.querySelector(':scope > .lx-rv, :scope > .lx-rvtop');
-    P.loadReview(!!(showing && V.data && R.review && R.review.git && V.cwd === S.cwd));
+    P.loadReview(!!(showing && V.data && R.review && R.review.git && V.cwd === C.reviewCwd()));
     return;
   }
   const s = curSet(), files = s ? s.files : [];

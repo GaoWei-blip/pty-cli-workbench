@@ -1,0 +1,35 @@
+/* Git 信息沿用侧栏的中性色；只有冲突使用警示色。 */
+.project-git{margin:0 6px 6px 30px;min-width:0;color:var(--muted);font-size:12px}
+.project-git[hidden]{display:none}
+.git-hint{display:block;padding:4px 6px;color:var(--dim)}
+.project-git button{font:inherit;line-height:1.5;color:inherit;background:transparent;border:0;text-align:left;cursor:pointer;border-radius:5px}
+.project-git button:hover{background:var(--side-hover)}
+.project-git button:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
+.git-fold,.git-retry{display:block;padding:4px 6px;width:100%}
+.git-repos{padding:2px 0 3px 8px;border-left:1px solid var(--side-tree,var(--line))}
+.git-repo{display:block;width:100%;padding:5px 7px;margin:2px 0;min-width:0}
+.git-repo.selected{background:var(--side-active);color:var(--fg)}
+.git-repo-top{display:flex;align-items:center;gap:6px;min-width:0}
+.git-branch-icon{font-size:14px;flex:none;color:var(--muted)}
+.git-branch,.git-repo-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.git-repo-name{color:var(--fg2)}
+.git-repo-status{margin-left:auto;white-space:nowrap;font-size:11px;flex:none}
+.git-repo-status.conflict,.git-review-group.conflict{color:var(--red)}
+.git-conflict-badge{font-size:11px;color:var(--red);white-space:nowrap;margin-left:5px}
+.git-repo-detail{display:block;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:11px}
+.git-repo.single{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.git-repo.single .git-repo-top{flex:1;min-width:0}
+.git-repo-sync{font-size:11px;white-space:nowrap;color:var(--dim)}
+.git-review-path{padding:14px 16px 0;display:flex;flex-direction:column;gap:3px;min-width:0}
+.git-review-path b{font-weight:600;color:var(--fg)}
+.git-review-path>span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.git-review-meta{padding:0 16px 8px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.git-review-total{padding:6px 16px;color:var(--muted);font-size:12px}
+.git-review-total b{font-weight:500;margin-left:5px}
+.git-review-total .a{color:var(--green)}
+.git-review-total .d{color:var(--red)}
+.git-review-group{padding:12px 16px 5px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}
+.git-mixed{font-size:10px;white-space:nowrap;color:var(--muted)}
+.git-last{margin-top:16px;padding:12px 16px;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.git-last>span,.git-last>small{font-size:11px;color:var(--muted)}
+.git-last>b{font-size:12px;font-weight:500;color:var(--fg2)}

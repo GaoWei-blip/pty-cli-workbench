@@ -761,15 +761,35 @@ def note_own(sid):
         pass
 
 
+def claude_project_dirs():
+    dirs = [PROJECTS_DIR]
+    custom = LOGIN_ENV.get('CLAUDE_CONFIG_DIR') or os.environ.get('CLAUDE_CONFIG_DIR')
+    if custom:
+        path = os.path.join(os.path.expanduser(custom), 'projects')
+        if os.path.realpath(path) not in {os.path.realpath(p) for p in dirs}:
+            dirs.append(path)
+    return dirs
+
+
 def find_transcript(sid):
-    try:
-        for d in os.listdir(PROJECTS_DIR):
-            p = os.path.join(PROJECTS_DIR, d, sid + '.jsonl')
-            if os.path.exists(p):
-                return p
-    except OSError:
-        pass
+    for root in claude_project_dirs():
+        try:
+            for d in os.listdir(root):
+                p = os.path.join(root, d, sid + '.jsonl')
+                if os.path.isfile(p):
+                    return p
+        except OSError:
+            pass
     return None
+
+
+def claude_session_env(sid):
+    env = dict(LOGIN_ENV)
+    info = INDEX.get(sid) if sid else None
+    if info and info.get('path'):
+        # 续接历史时使用记录所属的配置目录，避免自定义目录与默认目录混用。
+        env['CLAUDE_CONFIG_DIR'] = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+    return env
 
 
 class Transcript:
@@ -971,12 +991,13 @@ class Index:
             if not force and time.time() - self.t < 3:
                 return self.sessions
             out = []
-            try:
-                dirs = os.listdir(PROJECTS_DIR)
-            except OSError:
-                dirs = []
-            for d in dirs:
-                p = os.path.join(PROJECTS_DIR, d)
+            dirs = []
+            for root in claude_project_dirs():
+                try:
+                    dirs += [os.path.join(root, d) for d in os.listdir(root)]
+                except OSError:
+                    pass
+            for p in dirs:
                 if not os.path.isdir(p):
                     continue
                 try:
@@ -1004,8 +1025,13 @@ class Index:
                                 'mtime': m.get('last_at') or st.st_mtime})  # 11-11：项目改过名的换成新路径
                     # 11-18：时间取最后一条提问或回复的时间。CLI 续接、退出时会往记录里补写 cost-state 等行，文件修改时间跟着变，
                     # 原来左栏显示的是这个时间，没说话的对话也跑到“今天”
-            self.sessions, self.t = out, time.time()
-            return out
+            unique = {}
+            for session in out:
+                old = unique.get(session['sid'])
+                if old is None or session['mtime'] > old['mtime']:
+                    unique[session['sid']] = session
+            self.sessions, self.t = list(unique.values()), time.time()
+            return self.sessions
 
     def get(self, sid, force=False):
         for s in self.scan(force):
@@ -1720,7 +1746,7 @@ class Runner:
         args += ['--settings', json.dumps(build_settings(opts), ensure_ascii=False)]  # 第十四轮 I：Fast 按对话注入
         args += PS.launch_args()  # 11-18 个性化：语气、排版开关、补充说明附加到系统提示
         args = CB.claude_args(sid, args)  # 第十七轮 M：协作开着时（父对话）加 --mcp-config、叫醒钩子、说明并进 --append-system-prompt；关着或子对话原样返回
-        env = dict(LOGIN_ENV)
+        env = claude_session_env(fork_from or (sid if not new else ''))
         env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen, CWB_DIR=ROOT)  # 11-29：CWB_DIR 给技能找 bin/cwb.py
         KEYS[self.pkey] = self
         try:
@@ -4001,11 +4027,11 @@ def api_delete_project(b):
             sids.add(r.sid)
     if stopped:
         time.sleep(0.8)
-    root = os.path.realpath(PROJECTS_DIR) + os.sep
+    roots = tuple(os.path.realpath(p) + os.sep for p in claude_project_dirs())
     paths = []
     for s in mine:
         fp = s.get('path') or find_transcript(s['sid'])
-        if not fp or not os.path.exists(fp) or not os.path.realpath(fp).startswith(root):
+        if not fp or not os.path.exists(fp) or not os.path.realpath(fp).startswith(roots):
             continue  # 只动 ~/.claude/projects 里的记录，别处一概不碰
         paths += [fp] + ([fp[:-6]] if os.path.isdir(fp[:-6]) else [])
     if paths and not trash(paths):

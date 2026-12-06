@@ -149,6 +149,7 @@ flowchart LR
 ### 1. 三家官方 CLI 统一管理（Claude / Codex / Antigravity）
 
 - **首页一键切换**：新建对话时直接切换 **Claude**、**Codex**、**Antigravity**，同一项目文件夹下三家历史对话按时间混排、统一全文搜索，左栏与顶栏清晰标注所属 CLI 图标。
+- **接入本机历史**：自动读取 Claude 的 `~/.claude/projects`（以及 `CLAUDE_CONFIG_DIR` 指定的目录）和 Codex 的 `sessions`、`archived_sessions`，按会话工作目录归类。Codex 历史与工作台会话按原生线程 ID 去重，过滤内部子代理，打开时才读取正文；可查看、搜索、分页及通过原生线程继续。接入和查看仅读取原始记录，继续时创建工作台副本并由官方 CLI 续写原生会话；从工作台删除 Codex 导入项只隐藏本地入口。压缩 `.jsonl.zst` 需要 Python 3.14 或本机 `zstd`。
 - **完整交互能力对齐**：三家均支持流式正文、思考摘要、工具调用卡（命令/读文件/改文件 Diff/搜索/计划清单）、授权确认卡（含「拒绝并说明修改意见」）、图片附件、停止、排队与立即发送、改名、置顶、归档与可撤销删除。
 - **各自原生配置隔离**：输入栏的模型、思考强度、权限档自动切换为对应 CLI 的真实选项列表（Codex 读 `model/list` 与五档权限，Antigravity 读会话 `configOptions`），按对话保存、不污染全局设置。
 - **Antigravity 休眠/断网自动恢复（`prov_acp.py`）**：针对笔记本休眠唤醒或代理重连时 `agy` 静默刷新令牌超时误报「未登录」的痛点，内置对 `oauth2.googleapis.com` 的 TLS 握手探测（最长等待 45s）与自动重试（最多 2 次），网络恢复即无缝续跑，无需切回终端重跑 `agy`。

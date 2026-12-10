@@ -52,6 +52,47 @@ def test_err_label():
     check(all(S.err_label(k, t) == w for k, t, w in cases), '错误归类：' + '、'.join(w for _, _, w in cases))
 
 
+def test_title_errors():
+    sid = str(uuid.uuid4())
+    try:
+        errors = ['API Error: 400 event', 'Error: connection closed', 'Request timed out']
+        check(all(S.clean_title(t) == '' for t in errors), '自动标题：API 和请求错误不能当成标题')
+        check(S.clean_title('标题：修复对话命名') == '修复对话命名', '自动标题：正常标题不受影响')
+        S.AUTO_TITLES[sid] = {'t': errors[0], 'at': 0}
+        check(S.auto_title(sid) is None, '自动标题：已缓存的错误标题不再显示')
+        S.title_maybe(sid)
+        check(sid in S.TITLE_QSET, '自动标题：已到重试时间的错误标题可以重新排队')
+    finally:
+        S.AUTO_TITLES.pop(sid, None)
+        with S.TITLE_LOCK:
+            S.TITLE_QSET.discard(sid)
+            S.TITLE_Q[:] = [s for s in S.TITLE_Q if s != sid]
+        S.TITLE_EV.clear()
+
+
+def test_title_model_setting():
+    old_popen, old_user_settings = S.subprocess.Popen, S.user_settings
+    commands = []
+
+    class FakeProcess:
+        def poll(self):
+            return 0
+
+    def fake_popen(argv, **kwargs):
+        commands.append(argv)
+        return FakeProcess()
+
+    try:
+        S.subprocess.Popen = fake_popen
+        S.user_settings = lambda: {'env': {'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'third-party-haiku'}}
+        S.title_cli_run('测试', limit=0)
+    finally:
+        S.subprocess.Popen = old_popen
+        S.user_settings = old_user_settings
+    model = commands[0][commands[0].index('--model') + 1] if commands else ''
+    check(model == 'third-party-haiku', f'自动标题：使用配置文件里的 ANTHROPIC_DEFAULT_HAIKU_MODEL（实际 {model}）')
+
+
 def rows_of(sid):
     """一份小记录：2 轮问答，第 1 轮有并行工具调用（结果挂在旁支上），还有一条被放弃的旁支提问和元数据行。"""
     R = []
@@ -185,6 +226,8 @@ def test_hook_gen():
 if __name__ == '__main__':
     test_paste()
     test_err_label()
+    test_title_errors()
+    test_title_model_setting()
     test_conv_and_fork()
     test_reap()
     test_hook_gen()

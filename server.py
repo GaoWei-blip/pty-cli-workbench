@@ -5985,7 +5985,7 @@ AUTO_TITLES = _load_titles()  # {sid: {'t': 标题（没起成功为空）, 'at'
 
 def auto_title(sid):
     v = AUTO_TITLES.get(sid)
-    return (v.get('t') or None) if isinstance(v, dict) else None
+    return (clean_title(v.get('t')) or None) if isinstance(v, dict) else None
 
 
 def save_titles():
@@ -6000,7 +6000,7 @@ def title_maybe(sid):
     if not re.fullmatch(r'[0-9a-f-]{36}', sid or '') or load_conf().get('names', {}).get(sid):
         return
     v = AUTO_TITLES.get(sid)
-    if isinstance(v, dict) and (v.get('t') or time.time() - (v.get('at') or 0) < TITLE_RETRY):
+    if isinstance(v, dict) and (auto_title(sid) or time.time() - (v.get('at') or 0) < TITLE_RETRY):
         return
     with TITLE_LOCK:
         if sid in TITLE_QSET:
@@ -6035,7 +6035,8 @@ def clean_title(s):
     s = (s or '').strip().split('\n')[0].strip()
     s = re.sub(r'^(标题|题目)\s*[:：]\s*', '', s).strip(TITLE_STRIP)
     s = ' '.join(s.split())
-    if not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I):
+    if (not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I)
+            or re.match(r'(API Error|Error:|Request timed out)', s, re.I)):
         return ''
     return s[:20]
 
@@ -6064,7 +6065,8 @@ def title_cli_run(prompt, limit=75.0):
     sid, p, master, out = str(uuid.uuid4()), None, None, ''
     try:
         os.makedirs(TITLE_DIR, exist_ok=True)
-        argv = [CLAUDE, '--session-id', sid, '--model', TITLE_MODEL, '--effort', 'low', '--tools', '',
+        argv = [CLAUDE, '--session-id', sid, '--model', settings_env('ANTHROPIC_DEFAULT_HAIKU_MODEL') or TITLE_MODEL,
+                '--effort', 'low', '--tools', '',
                 '--strict-mcp-config', '--disable-slash-commands']
         if EXTRA_SETTINGS:  # 仅测试：指向假网关
             argv += ['--settings', json.dumps(EXTRA_SETTINGS, ensure_ascii=False)]

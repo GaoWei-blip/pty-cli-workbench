@@ -761,15 +761,35 @@ def note_own(sid):
         pass
 
 
+def claude_project_dirs():
+    dirs = [PROJECTS_DIR]
+    custom = LOGIN_ENV.get('CLAUDE_CONFIG_DIR') or os.environ.get('CLAUDE_CONFIG_DIR')
+    if custom:
+        path = os.path.join(os.path.expanduser(custom), 'projects')
+        if os.path.realpath(path) not in {os.path.realpath(p) for p in dirs}:
+            dirs.append(path)
+    return dirs
+
+
 def find_transcript(sid):
-    try:
-        for d in os.listdir(PROJECTS_DIR):
-            p = os.path.join(PROJECTS_DIR, d, sid + '.jsonl')
-            if os.path.exists(p):
-                return p
-    except OSError:
-        pass
+    for root in claude_project_dirs():
+        try:
+            for d in os.listdir(root):
+                p = os.path.join(root, d, sid + '.jsonl')
+                if os.path.isfile(p):
+                    return p
+        except OSError:
+            pass
     return None
+
+
+def claude_session_env(sid):
+    env = dict(LOGIN_ENV)
+    info = INDEX.get(sid) if sid else None
+    if info and info.get('path'):
+        # 续接历史时使用记录所属的配置目录，避免自定义目录与默认目录混用。
+        env['CLAUDE_CONFIG_DIR'] = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+    return env
 
 
 class Transcript:
@@ -971,12 +991,13 @@ class Index:
             if not force and time.time() - self.t < 3:
                 return self.sessions
             out = []
-            try:
-                dirs = os.listdir(PROJECTS_DIR)
-            except OSError:
-                dirs = []
-            for d in dirs:
-                p = os.path.join(PROJECTS_DIR, d)
+            dirs = []
+            for root in claude_project_dirs():
+                try:
+                    dirs += [os.path.join(root, d) for d in os.listdir(root)]
+                except OSError:
+                    pass
+            for p in dirs:
                 if not os.path.isdir(p):
                     continue
                 try:
@@ -1004,8 +1025,13 @@ class Index:
                                 'mtime': m.get('last_at') or st.st_mtime})  # 11-11：项目改过名的换成新路径
                     # 11-18：时间取最后一条提问或回复的时间。CLI 续接、退出时会往记录里补写 cost-state 等行，文件修改时间跟着变，
                     # 原来左栏显示的是这个时间，没说话的对话也跑到“今天”
-            self.sessions, self.t = out, time.time()
-            return out
+            unique = {}
+            for session in out:
+                old = unique.get(session['sid'])
+                if old is None or session['mtime'] > old['mtime']:
+                    unique[session['sid']] = session
+            self.sessions, self.t = list(unique.values()), time.time()
+            return self.sessions
 
     def get(self, sid, force=False):
         for s in self.scan(force):
@@ -1720,7 +1746,7 @@ class Runner:
         args += ['--settings', json.dumps(build_settings(opts), ensure_ascii=False)]  # 第十四轮 I：Fast 按对话注入
         args += PS.launch_args()  # 11-18 个性化：语气、排版开关、补充说明附加到系统提示
         args = CB.claude_args(sid, args)  # 第十七轮 M：协作开着时（父对话）加 --mcp-config、叫醒钩子、说明并进 --append-system-prompt；关着或子对话原样返回
-        env = dict(LOGIN_ENV)
+        env = claude_session_env(fork_from or (sid if not new else ''))
         env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen, CWB_DIR=ROOT)  # 11-29：CWB_DIR 给技能找 bin/cwb.py
         KEYS[self.pkey] = self
         try:
@@ -4001,11 +4027,11 @@ def api_delete_project(b):
             sids.add(r.sid)
     if stopped:
         time.sleep(0.8)
-    root = os.path.realpath(PROJECTS_DIR) + os.sep
+    roots = tuple(os.path.realpath(p) + os.sep for p in claude_project_dirs())
     paths = []
     for s in mine:
         fp = s.get('path') or find_transcript(s['sid'])
-        if not fp or not os.path.exists(fp) or not os.path.realpath(fp).startswith(root):
+        if not fp or not os.path.exists(fp) or not os.path.realpath(fp).startswith(roots):
             continue  # 只动 ~/.claude/projects 里的记录，别处一概不碰
         paths += [fp] + ([fp[:-6]] if os.path.isdir(fp[:-6]) else [])
     if paths and not trash(paths):
@@ -4788,6 +4814,61 @@ def git_top(cwd):
 
 
 KIND = {'M': '修改', 'A': '新增', 'D': '删除', 'R': '重命名', 'C': '复制', 'U': '冲突', '?': '未跟踪'}
+GIT_CONFLICTS = {'DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'}
+
+
+def api_git_repos(b):
+    """项目本身（含项目位于仓库子目录）和下一层独立仓库；不递归扫描依赖目录。"""
+    cwd = os.path.realpath(os.path.expanduser(b.get('cwd') or ''))
+    if not b.get('cwd') or not os.path.isdir(cwd):
+        raise ValueError('项目文件夹不存在')
+    candidates = [cwd]
+    with os.scandir(cwd) as entries:
+        candidates += sorted(e.path for e in entries if not e.name.startswith('.')
+                             and e.name not in {'node_modules', 'vendor', 'dist', 'build', '__pycache__'}
+                             and e.is_dir(follow_symlinks=False) and os.path.exists(os.path.join(e.path, '.git')))
+    extras = load_conf().get('git_repos', {}).get(cwd, [])
+    candidates += [p for p in extras if isinstance(p, str) and os.path.isdir(p)]
+    repos, seen = [], set()
+    for path in candidates:
+        top = git_top(path)
+        if not top:
+            continue
+        top = os.path.realpath(top)
+        if top in seen:
+            continue
+        seen.add(top)
+        item = {'cwd': top, 'name': os.path.basename(top), 'rel': os.path.relpath(top, cwd), 'manual': top in extras}
+        try:
+            status = api_git_status({'cwd': top, 'summary': True})
+            if not status.get('git'):
+                raise ValueError('仓库已不存在')
+            item.update({k: status[k] for k in ('branch', 'detached', 'unborn', 'ahead', 'behind', 'upstream', 'counts')})
+        except ValueError as e:
+            item['error'] = str(e)
+        repos.append(item)
+    return {'cwd': cwd, 'repos': repos}
+
+
+def api_git_add_repo(b):
+    cwd = os.path.realpath(os.path.expanduser(b.get('cwd') or ''))
+    path = os.path.expanduser((b.get('path') or '').strip())
+    if not b.get('cwd') or not os.path.isdir(cwd) or not path:
+        raise ValueError('请选择项目并填写仓库路径')
+    path = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    top = git_top(path) if os.path.isdir(path) else None
+    if not top:
+        raise ValueError('这个文件夹不是 Git 仓库')
+    top = os.path.realpath(top)
+    if os.path.commonpath([cwd, top]) != cwd:
+        raise ValueError('请选择这个项目目录内的仓库')
+    with G:
+        conf = load_conf()
+        extras = conf.setdefault('git_repos', {}).setdefault(cwd, [])
+        if top not in extras:
+            extras.append(top)
+            save_conf(conf)
+    return {'cwd': top}
 
 
 def api_git_status(b):
@@ -4795,12 +4876,19 @@ def api_git_status(b):
     top = git_top(cwd) if os.path.isdir(cwd) else None
     if not top:
         return {'git': False}
-    branch = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD')[1].strip()
+    cwd = os.path.realpath(top)
+    head = git(cwd, 'rev-parse', '--verify', 'HEAD')[0] == 0
+    branch = git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD')[1].strip()
+    detached = not bool(branch)
+    if detached:
+        branch = '分离 HEAD · ' + git(cwd, 'rev-parse', '--short', 'HEAD')[1].strip()
     rc, ab, _ = git(cwd, 'rev-list', '--left-right', '--count', '@{upstream}...HEAD')
     behind = ahead = None
     if rc == 0 and len(ab.split()) == 2:
         behind, ahead = map(int, ab.split())
-    _, st, _ = git(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=normal')
+    result, st, err = git(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=normal')
+    if result:
+        raise ValueError(err.strip()[:300] or '读取 Git 状态失败')
     ent, files, i = st.split('\0'), [], 0
     while i < len(ent):
         e = ent[i]
@@ -4808,22 +4896,41 @@ def api_git_status(b):
         if len(e) < 4:
             continue
         x, y, path = e[0], e[1], e[3:]
-        if x in 'RC':
+        if x in 'RC' or y in 'RC':
             i += 1
         code = x if x not in ' ?' else y
-        files.append({'path': path, 'x': x, 'y': y, 'kind': KIND.get(code, '修改'), 'untracked': x == '?', 'dir': path.endswith('/')})
-    _, ns, _ = git(cwd, 'diff', 'HEAD', '--numstat')
+        conflict = x + y in GIT_CONFLICTS
+        files.append({'path': path, 'x': x, 'y': y, 'kind': '冲突' if conflict else KIND.get(code, '修改'),
+                      'conflict': conflict, 'untracked': x == '?', 'dir': path.endswith('/'),
+                      'staged': not conflict and x not in ' ?', 'unstaged': not conflict and x != '?' and y != ' '})
+    counts = {'files': len(files), 'conflicts': sum(f['conflict'] for f in files), 'staged': sum(f['staged'] for f in files),
+              'unstaged': sum(f['unstaged'] for f in files), 'untracked': sum(f['untracked'] for f in files)}
+    if b.get('summary'):
+        return {'git': True, 'branch': branch, 'detached': detached, 'unborn': not head, 'ahead': ahead, 'behind': behind,
+                'upstream': rc == 0, 'counts': counts}
+    base = 'HEAD' if head else git(cwd, 'hash-object', '-t', 'tree', os.devnull)[1].strip()
+    _, ns, _ = git(cwd, 'diff', base, '--numstat', '-z')
     stat = {}
-    for line in ns.splitlines():
-        p = line.split('\t')
+    rows, j = ns.split('\0'), 0
+    while j < len(rows):
+        p = rows[j].split('\t', 2)
+        j += 1
         if len(p) == 3:
-            stat[p[2]] = (p[0], p[1])
+            path = p[2]
+            if not path and j + 1 < len(rows):  # --numstat -z 的重命名：空路径、旧路径、新路径
+                path = rows[j + 1]
+                j += 2
+            stat[path] = (p[0], p[1])
     for f in files:
         a, d = stat.get(f['path'], ('', ''))
         f['add'], f['del'] = a, d
     remote = git(cwd, 'remote', 'get-url', 'origin')[1].strip()
+    upstream_name = git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}')[1].strip() if rc == 0 else ''
+    last = git(cwd, 'log', '-1', '--format=%h%x00%s%x00%an%x00%ct')[1].strip().split('\0') if head else []
+    last_commit = dict(zip(('hash', 'subject', 'author', 'time'), last)) if len(last) == 4 else None
     return {'git': True, 'top': top, 'branch': branch, 'ahead': ahead, 'behind': behind, 'upstream': rc == 0,
-            'files': files[:400], 'more': max(0, len(files) - 400), 'remote': remote}
+            'files': files[:400], 'more': max(0, len(files) - 400), 'remote': remote, 'counts': counts,
+            'detached': detached, 'unborn': not head, 'upstream_name': upstream_name, 'last_commit': last_commit}
 
 
 def api_git_diff(b):
@@ -4845,7 +4952,9 @@ def api_git_diff(b):
             return {'diff': '', 'binary': True, 'new': True}
         lines = raw.decode('utf-8', 'replace').split('\n')[:3000]
         return {'diff': f'@@ -0,0 +1,{len(lines)} @@\n' + '\n'.join('+' + l for l in lines), 'binary': False, 'new': True}
-    _, out, _ = git(top, 'diff', 'HEAD', '--no-color', '--no-ext-diff', '-U3', '--', path)
+    has_head = git(top, 'rev-parse', '--verify', 'HEAD')[0] == 0
+    base = 'HEAD' if has_head else git(top, 'hash-object', '-t', 'tree', os.devnull)[1].strip()
+    _, out, _ = git(top, 'diff', base, '--no-color', '--no-ext-diff', '-U3', '--', path)
     if 'Binary files' in out[:2000] and '@@' not in out:
         return {'diff': '', 'binary': True}
     return {'diff': out[:800_000], 'binary': False}
@@ -5876,7 +5985,7 @@ AUTO_TITLES = _load_titles()  # {sid: {'t': 标题（没起成功为空）, 'at'
 
 def auto_title(sid):
     v = AUTO_TITLES.get(sid)
-    return (v.get('t') or None) if isinstance(v, dict) else None
+    return (clean_title(v.get('t')) or None) if isinstance(v, dict) else None
 
 
 def save_titles():
@@ -5891,7 +6000,7 @@ def title_maybe(sid):
     if not re.fullmatch(r'[0-9a-f-]{36}', sid or '') or load_conf().get('names', {}).get(sid):
         return
     v = AUTO_TITLES.get(sid)
-    if isinstance(v, dict) and (v.get('t') or time.time() - (v.get('at') or 0) < TITLE_RETRY):
+    if isinstance(v, dict) and (auto_title(sid) or time.time() - (v.get('at') or 0) < TITLE_RETRY):
         return
     with TITLE_LOCK:
         if sid in TITLE_QSET:
@@ -5926,7 +6035,8 @@ def clean_title(s):
     s = (s or '').strip().split('\n')[0].strip()
     s = re.sub(r'^(标题|题目)\s*[:：]\s*', '', s).strip(TITLE_STRIP)
     s = ' '.join(s.split())
-    if not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I):
+    if (not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I)
+            or re.match(r'(API Error|Error:|Request timed out)', s, re.I)):
         return ''
     return s[:20]
 
@@ -5955,7 +6065,8 @@ def title_cli_run(prompt, limit=75.0):
     sid, p, master, out = str(uuid.uuid4()), None, None, ''
     try:
         os.makedirs(TITLE_DIR, exist_ok=True)
-        argv = [CLAUDE, '--session-id', sid, '--model', TITLE_MODEL, '--effort', 'low', '--tools', '',
+        argv = [CLAUDE, '--session-id', sid, '--model', settings_env('ANTHROPIC_DEFAULT_HAIKU_MODEL') or TITLE_MODEL,
+                '--effort', 'low', '--tools', '',
                 '--strict-mcp-config', '--disable-slash-commands']
         if EXTRA_SETTINGS:  # 仅测试：指向假网关
             argv += ['--settings', json.dumps(EXTRA_SETTINGS, ensure_ascii=False)]
@@ -6114,7 +6225,8 @@ API = {'projects': api_projects, 'open': api_open, 'new': api_new, 'send': api_s
        'screen': api_screen, 'open-file': api_open_file, 'upload': api_upload, 'locate': api_locate,
        'archive': api_archive, 'delete': api_delete, 'delete-project': api_delete_project, 'notify': api_notify, 'search': api_search, 'files': api_files,
        'commands': api_commands, 'subagent': api_subagent, 'agents': api_agents, 'shell-output': api_shell_output, 'pin': api_pin, 'hide-project': api_hide_project, 'rename-project': api_rename_project,
-       'rename': api_rename, 'git-status': api_git_status, 'git-diff': api_git_diff, 'git-revert': api_git_revert,
+       'rename': api_rename, 'git-repos': api_git_repos, 'git-add-repo': api_git_add_repo,
+       'git-status': api_git_status, 'git-diff': api_git_diff, 'git-revert': api_git_revert,
        'git-commit': api_git_commit, 'git-push': api_git_push, 'git-pr': api_git_pr, 'open-editor': api_open_editor,
        'tasks': api_tasks, 'fork': api_fork, 'fork-at': api_fork_at, 'page': api_page, 'press': api_press, 'project-opts': api_project_opts, 'prewarm': api_prewarm,
        'schedules': api_schedules, 'preview': api_preview, 'extensions': api_extensions,
@@ -6140,6 +6252,7 @@ API.update({'turn-changes': CK.api_turn_changes, 'turn-diff': CK.api_turn_diff, 
             'mark-seen': api_mark_seen, 'clear-interrupted': api_clear_interrupted})
 import webpick; webpick.setup(PORT, STATIC_DIR, log); API.update({'wp-pick': webpick.api_wp_pick})  # 第十五轮 G：网页预览点选元素（只转发本机回环地址，见 webpick.py）
 import remote as RM; RM.setup(globals())  # 第十六轮 R：Tailscale 远程访问（鉴权、配对、设备、开关、防休眠），见 remote.py
+import ai_hub_control as AH; AH.setup(globals())  # 可选 AI-HUB：设置页里的宿主状态与启停
 import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigravity 对话（providers.py、prov_codex.py、prov_acp.py），接管这两家对话的接口，Claude 不变
 import quota_hub as QH; QH.setup(globals())  # 第十七轮 U：三家额度快照（quota_hub.py）、定时读取、预警，扩展 quota 接口
 import usage_p as UP; UP.setup(globals())  # 第十七轮 U：用量含终端和其他客户端（usage_p.py 管 Codex、Antigravity，Claude 仍是 usage.py），扩展 usage 接口

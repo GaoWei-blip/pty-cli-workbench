@@ -129,7 +129,7 @@ const homeShort = p => (p && S.home && (p === S.home || p.startsWith(S.home + '/
 const maskTok = t => { t = String(t || ''); return !t ? '' : /[•*…]/.test(t) || t.length <= 8 ? t : t.slice(0, 4) + '••••••••' + t.slice(-2); };
 
 /* ================= 设置面板 ================= */
-const SECS = [['general', '通用'], ['notify', '通知'], ['chat', '对话默认'], ['usage', '用量'], ['ext', '扩展'], ['gateway', '网关与账号'], ['about', '关于']];
+const SECS = [['general', '通用'], ['notify', '通知'], ['chat', '对话默认'], ['usage', '用量'], ['ext', '扩展'], ['gateway', '网关与账号'], ['aiHub', 'AI-HUB'], ['about', '关于']];
 const ALIAS = {gw: 'gateway', account: 'gateway', skills: 'ext', mcp: 'ext', defaults: 'chat'};
 const IC_X = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
 const NAV_IC = {
@@ -143,6 +143,7 @@ const NAV_IC = {
   memory: '<path d="M4 2.5h5.8L12.5 5.2v8.3H4z"/><path d="M9.5 2.5v2.8h3"/><path d="M6 8h4M6 10.6h2.8"/>',
   gateway: '<circle cx="8" cy="8" r="5.4"/><path d="M2.8 8h10.4M8 2.6c1.6 1.6 2.3 3.4 2.3 5.4S9.6 11.8 8 13.4C6.4 11.8 5.7 10 5.7 8S6.4 4.2 8 2.6z"/>',
   remote: '<rect x="5" y="2.2" width="6" height="11.6" rx="1.4"/><path d="M7.3 11.5h1.4"/>',
+  aiHub: '<rect x="5" y="2.2" width="6" height="11.6" rx="1.4"/><path d="M7.3 11.5h1.4M2.2 6.2h2M11.8 6.2h2"/>',
   about: '<circle cx="8" cy="8" r="5.5"/><path d="M8 7.3v3.5M8 5.1v.2"/>',
 };
 const NAV_GRP = {general: '偏好与对话', usage: '能力与数据', gateway: '连接与系统'};
@@ -849,7 +850,57 @@ function showTip(target, html) {
 }
 function hideTip() { if (tip) tip.hidden = true; }
 
-const RENDER = {general: rGeneral, notify: rNotify, chat: rChat, usage: rUsage, ext: rExt, gateway: rGateway, about: rAbout};
+/* ---------- AI-HUB：可选原生 App 宿主与配对面板 ---------- */
+const AI = {busy: false};
+function drawAiHub(st, g) {
+  if (g !== gen) return;
+  const ready = st && st.ready === true;
+  const stateText = ready ? '已就绪' : st && st.running ? '进程已启动，等待就绪' : '未启动';
+  const lan = st && st.lan || {};
+  body.innerHTML = head('AI-HUB', '使用现有 AI-HUB App 控制当前工作台；不需要修改 App') +
+    '<div class="sj-grp">' +
+      row('宿主状态', `<span>${stateText}</span>`, ready ? '面板服务运行正常' : '启动仅影响 AI-HUB 兼容宿主，不影响正在运行的 CLI') +
+      row('局域网入口', `<span>${lan.enabled && lan.state === 'listening' ? esc(`已监听 · ${lan.port || 51887}`) : '未开启'}</span>`, '手机和电脑需要在同一网络，或自行配置直连线路') +
+      row('已配对设备', `<span>${Math.max(0, +(st && st.devices) || 0)}</span>`, '设备凭据由 AI-HUB 宿主独立管理') +
+      row('公网中转', `<span>${st && st.relayConfigured ? '已配置' : '未配置'}</span>`, '默认离线；外部线路只在面板中显式配置') +
+    '</div>' +
+    `<div class="sj-ai-actions"><button type="button" class="sj-btn" data-a="toggle"${AI.busy ? ' disabled' : ''}>${AI.busy ? '请稍候…' : ready ? '停止宿主' : '启动宿主'}</button>` +
+    `${ready ? '<button type="button" class="sj-btn" data-a="open">在新窗口打开</button>' : ''}</div>` +
+    (ready
+      ? '<div class="sj-ai-frame"><iframe src="http://127.0.0.1:3080/api/relay/panel" title="AI-HUB 配对与连接设置" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe></div>'
+      : '<div class="sj-none"><b>启动后在这里配对</b><span>AI-HUB 的二维码、设备和线路设置会直接显示在这里</span></div>');
+  bind(body, {}, {
+    toggle: async () => {
+      if (AI.busy) return;
+      AI.busy = true;
+      const button = body.querySelector('[data-a=toggle]');
+      if (button) { button.disabled = true; button.textContent = ready ? '停止中…' : '启动中…'; }
+      try { await api(ready ? 'ai-hub-stop' : 'ai-hub-start'); }
+      catch (e) { toast(e.message || 'AI-HUB 宿主操作失败'); }
+      AI.busy = false;
+      if (g === gen) rAiHub();
+    },
+    open: () => window.open('http://127.0.0.1:3080/api/relay/panel', '_blank', 'noopener'),
+    retry: () => rAiHub(),
+  });
+}
+async function rAiHub() {
+  const g = gen;
+  if (window.CWB_R && window.CWB_R.remote) {
+    body.innerHTML = head('AI-HUB', 'AI-HUB 宿主管理只在本机工作台开放') +
+      '<div class="sj-none"><b>请在电脑上的工作台里打开这个页面</b><span>远程页面中的 127.0.0.1 会指向手机自身，因此不会加载面板或调用启停接口</span></div>';
+    return;
+  }
+  body.innerHTML = head('AI-HUB', '使用现有 AI-HUB App 控制当前工作台') + '<div class="sj-empty">正在读取宿主状态…</div>';
+  try { drawAiHub(await api('ai-hub-status'), g); }
+  catch (e) {
+    if (g !== gen) return;
+    body.innerHTML = head('AI-HUB', '') + errBox('读取 AI-HUB 状态失败：' + e.message, true);
+    bind(body, {}, {retry: rAiHub});
+  }
+}
+
+const RENDER = {general: rGeneral, notify: rNotify, chat: rChat, usage: rUsage, ext: rExt, gateway: rGateway, aiHub: rAiHub, about: rAbout};
 /* 第十五轮 F2：ux-l.js 往设置里加“记忆与指令”分区、往“通用”里加行，复用这里的小部件 */
 C.sj = {SECS, RENDER, head, row, seg, sw, setSw, bind, errBox, setPref, pref, close, isOpen, body: () => body, gen: () => gen};
 

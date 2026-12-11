@@ -43,3 +43,7 @@ This project incorporates or ports portions of the following open-source softwar
 
 ## 4. Python Dependency
 - **pyte** (and `wcwidth`) — LGPL-3.0 / MIT (installed via `requirements.txt`, not vendored in this repository).
+
+## 5. Optional AI-HUB Host Dependencies
+- **DeepSeek Harness** (`@deepseek-ai/dsh`, pinned to 0.2.2-rc.5) — MIT License; installed through `ai_hub/package.json`, used only as the optional Cordis/mobile protocol host. Upstream: https://github.com/deepseek-ai/deepseek-harness
+- **AI-HUB mobile host plugin** (`dsh-mobile-plugin` 0.5.178) — MIT License; used from the separate `dsh-mobile-plugin` checkout, not vendored here. Upstream: https://github.com/WNLUO/dsh-mobile-plugin

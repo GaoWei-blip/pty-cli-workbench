@@ -841,6 +841,7 @@ function projectGroup(p, ss, f, nameCount) {
   const open = !!f || S.expanded.has(key);
   const g = document.createElement('div');
   g.className = 'proj' + (open ? ' open' : '');
+  if (!p.archKey) g.dataset.projectCwd = p.cwd;
   const parent = p.cwd.split('/').slice(-2, -1)[0] || '';
   const hint = nameCount[p.name] > 1 && parent ? `<span class="phint">${esc(parent)}</span>` : '';
   g.innerHTML = `<div class="prow" title="${esc(p.cwd)}"><span class="caret"></span><span class="pname">${esc(p.name)}${hint}</span>` +
@@ -853,6 +854,7 @@ function projectGroup(p, ss, f, nameCount) {
   };
   g.querySelector('.prow').oncontextmenu = e => { e.preventDefault(); projectMenu({x: e.clientX, y: e.clientY}, p); };
   if (open) {
+    if (!p.archKey && window.CWB && CWB.projectGit) g.appendChild(CWB.projectGit(p));
     const list = document.createElement('div'); list.className = 'slist';
     if (!ss.length) list.innerHTML = '<div class="pempty">暂无对话</div>';
     // 第十一轮 B：项目内按“需要处理 / 进行中 / 今天 / 昨天 / 更早”分组排序（分组规则在 feat.js），空组不显示

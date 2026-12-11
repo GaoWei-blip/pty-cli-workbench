@@ -6,6 +6,13 @@ const {S, api, $, esc, md, toast, menu, askText} = C;
 const ls = {get(k, d) { try { const v = localStorage.getItem('cwb2.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('cwb2.' + k, JSON.stringify(v)); } catch {} }};
 const R = {tab: ls.get('tab', 'review'), preview: null, review: null, open: {}, comments: [], diffs: {}, checked: {}, tasks: [], scheds: [], ext: null};
+R.gitCwd = '';
+R.gitProject = '';
+const reviewCwd = () => R.gitCwd || (C.sessionGitCwd && C.sessionGitCwd()) || S.cwd;
+function resetGitReview() { R.review = null; R.diffs = {}; R.checked = {}; R.open = {}; R.comments = []; }
+C.reviewCwd = reviewCwd;
+C.setGitReview = (cwd, project) => { R.gitProject = project || ''; if (R.gitCwd !== (cwd || '')) { R.gitCwd = cwd || ''; resetGitReview(); } };
+C.openGitReview = (cwd, project) => C.openReview ? C.openReview({scope: 'git', cwd, project}) : (C.setGitReview(cwd, project), openPane('review'));
 const pane = $('#rpane'), body = $('#rbody');
 const base = p => (p || '').split('/').filter(Boolean).pop() || p;
 const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -17,6 +24,7 @@ function syncTopPane() {
   const rb = $('#reviewBtn'), tb = $('#taskBtn');
   if (rb) rb.classList.toggle('open', open && R.tab === 'review');
   if (tb) tb.classList.toggle('open', open && R.tab === 'tasks');
+  if (C.refreshGitSidebar) C.refreshGitSidebar();
 }
 function openPane(tab) {
   R.tab = tab || R.tab; ls.set('tab', R.tab);
@@ -111,15 +119,17 @@ const rvScope = () => { try { return C.reviewScope ? C.reviewScope() : null; } c
 const rvTop = () => { try { if (C.reviewTop) C.reviewTop(body); } catch (e) { console.error(e); } };
 async function loadReview(quiet) {
   if (rvScope() && rvScope() !== 'git') return;
-  if (!S.cur) { body.innerHTML = '<div class="rempty">先打开一个对话</div>'; return; }
+  if (!S.cur && !R.gitCwd) { body.innerHTML = '<div class="rempty">先打开一个对话，或选择左侧的 Git 仓库</div>'; return; }
   if (!quiet) { body.innerHTML = '<div class="rempty">读取改动…</div>'; rvTop(); }
-  const cwd = S.cwd, sid = S.cur;
+  const cwd = reviewCwd(), sid = S.cur;
   let d;
-  try { d = await api('git-status', {cwd}); } catch (e) { if (S.cwd === cwd && R.tab === 'review' && (!rvScope() || rvScope() === 'git')) { body.innerHTML = `<div class="rempty">${esc(e.message)}</div>`; rvTop(); } return; }
-  if (S.cwd !== cwd || S.cur !== sid) return;
+  try { d = await api('git-status', {cwd}); } catch (e) { if (reviewCwd() === cwd && R.tab === 'review' && (!rvScope() || rvScope() === 'git')) { body.innerHTML = `<div class="rempty">${esc(e.message)}</div>`; rvTop(); } return; }
+  if (reviewCwd() !== cwd || S.cur !== sid) return;
+  if (R.review && R.review.top !== d.top) resetGitReview();
   // 增删行数变了的文件，缓存的差异作废，展开着的重新取
   const old = R.review && R.review.files ? Object.fromEntries(R.review.files.map(f => [f.path, f.add + '/' + f.del])) : {};
   R.review = d;
+  if (C.gitStatusLoaded) C.gitStatusLoaded(d);
   for (const f of d.files || []) if (R.diffs[f.path] && old[f.path] !== f.add + '/' + f.del) { delete R.diffs[f.path]; if (R.open[f.path]) fetchDiff(f); }
   if (R.tab === 'review' && !pane.hidden && (!rvScope() || rvScope() === 'git')) renderReview();
 }
@@ -152,20 +162,32 @@ function renderReview() {
   }
   const files = d.files;
   for (const f of files) if (!(f.path in R.checked)) R.checked[f.path] = !f.untracked;
-  const sync = d.upstream ? `${d.ahead ? '↑' + d.ahead : ''}${d.behind ? ' ↓' + d.behind : ''}` : '未关联远端';
-  const isGh = /github\.com/.test(d.remote || '');
-  body.innerHTML = `<div class="rv-head"><span class="branch">⎇ ${esc(d.branch)}</span><span class="sync">${esc(sync.trim() || '已同步')}</span><span class="grow"></span>` +
+  const sync = d.upstream ? `${d.ahead ? '↑' + d.ahead : ''}${d.behind ? ' ↓' + d.behind : ''}` : '';
+  const isGh = /github\.com/.test(d.remote || ''), counts = d.counts || {};
+  const stats = files.reduce((n, f) => [n[0] + (+f.add || 0), n[1] + (+f.del || 0)], [0, 0]);
+  const group = f => f.conflict ? 'conflict' : f.untracked ? 'untracked' : f.staged ? 'staged' : 'unstaged';
+  const groups = [['conflict', '冲突'], ['staged', '已暂存'], ['unstaged', '未暂存'], ['untracked', '未跟踪']];
+  body.innerHTML = `<div class="git-review-path"><b>${esc(base(d.top))}</b><span title="${esc(d.top)}">${esc(C.shortPath(d.top))}</span></div>` +
+    `<div class="rv-head"><span class="branch">⎇ ${esc(d.branch)}</span><span class="sync" title="同步状态基于上次拉取">${esc(sync.trim() || (d.upstream ? '已同步' : ''))}</span><span class="grow"></span>` +
     `<button class="btn small" data-a="refresh">刷新</button></div>` +
-    `<div class="racts"><button class="btn small primary" data-a="commit"${files.length ? '' : ' disabled'}>提交…</button><button class="btn small" data-a="claude"${files.length ? '' : ' disabled'}>让 Claude 提交</button>` +
-    `<button class="btn small" data-a="push">推送</button>${isGh ? '<button class="btn small" data-a="pr">发起合并请求</button>' : ''}</div>` +
+    `<div class="git-review-meta">${esc(d.upstream_name || '未关联上游')}${d.upstream ? ' · 基于上次拉取' : ''}${d.unborn ? ' · 暂无提交' : ''}</div>` +
+    `<div class="racts"><button class="btn small primary" data-a="commit"${files.length && !counts.conflicts ? '' : ' disabled'}>提交…</button><button class="btn small" data-a="claude"${files.length ? '' : ' disabled'}>让 Claude 提交</button>` +
+    `<button class="btn small" data-a="push"${d.detached || d.unborn ? ' disabled' : ''}>推送</button>${isGh ? '<button class="btn small" data-a="pr">发起合并请求</button>' : ''}</div>` +
     (R.comments.length ? `<div class="rv-cm">审阅意见 ${R.comments.length} 条<span class="grow"></span><button class="btn small primary" data-a="sendcm">发给 Claude</button><button class="btn small" data-a="clearcm">清空</button></div>` : '') +
+    (files.length ? `<div class="git-review-total">${esc(counts.files || files.length)} 项改动 <b class="a">+${stats[0]}</b> <b class="d">−${stats[1]}</b>${d.more ? ' · 行数仅统计已列出的文件' : ''}</div>` : '') +
     (files.length ? '' : '<div class="rempty">没有未提交的改动</div>') +
-    files.map(f => `<div class="rv-file${R.open[f.path] ? ' open' : ''}" data-path-key="${esc(f.path)}">` +
+    groups.map(([key, label]) => {
+      const items = files.filter(f => group(f) === key);
+      if (!items.length) return '';
+      return `<div class="git-review-group${key === 'conflict' ? ' conflict' : ''}">${label} · ${items.length}</div>` +
+      items.map(f => `<div class="rv-file${R.open[f.path] ? ' open' : ''}" data-path-key="${esc(f.path)}">` +
       `<div class="rv-row"><input type="checkbox"${R.checked[f.path] ? ' checked' : ''} title="提交时包含"><span class="kind k-${esc(f.kind)}">${esc(f.kind)}</span>` +
-      `<span class="rv-name" title="${esc(f.path)}"><bdi>${esc(f.path)}</bdi></span><span class="nums">${f.add ? `<b class="a">+${esc(f.add)}</b>` : ''}${f.del ? `<b class="d">−${esc(f.del)}</b>` : ''}</span>` +
+      `<span class="rv-name" title="${esc(f.path)}"><bdi>${esc(f.path)}</bdi></span>${f.staged && f.unstaged ? '<span class="git-mixed" title="该文件还包含未暂存改动；展开查看全部未提交差异">含未暂存</span>' : ''}<span class="nums">${f.add ? `<b class="a">+${esc(f.add)}</b>` : ''}${f.del ? `<b class="d">−${esc(f.del)}</b>` : ''}</span>` +
       `<button class="smore" title="更多">⋯</button></div>` +
-      (R.open[f.path] ? `<div class="rv-diff">${diffHtml(f)}</div>` : '') + '</div>').join('') +
-    (d.more ? `<div class="rnote">还有 ${d.more} 个文件未列出</div>` : '');
+      (R.open[f.path] ? `<div class="rv-diff">${diffHtml(f)}</div>` : '') + '</div>').join('');
+    }).join('') +
+    (d.more ? `<div class="rnote">还有 ${d.more} 个文件未列出</div>` : '') +
+    (d.last_commit ? `<div class="git-last"><span>最近提交</span><b>${esc(d.last_commit.subject)}</b><small>${esc(d.last_commit.hash)} · ${esc(d.last_commit.author)} · ${esc(new Date(+d.last_commit.time * 1000).toLocaleString())}</small></div>` : '');
   rvTop();
   body.querySelector('.rv-head').onclick = e => { if (e.target.dataset.a === 'refresh') { R.diffs = {}; loadReview(); } };
   body.querySelector('.racts').onclick = e => reviewAct(e.target.dataset.a, d);
@@ -200,10 +222,10 @@ function diffHtml(f) {
 }
 async function fetchDiff(f) {
   renderReview();
-  const cwd = S.cwd;
+  const cwd = reviewCwd();
   let x;
-  try { x = await api('git-diff', {cwd, path: f.path}); } catch (e) { x = {diff: '', binary: false}; if (S.cwd === cwd) toast(e.message); }
-  if (S.cwd !== cwd) return;
+  try { x = await api('git-diff', {cwd, path: f.path}); } catch (e) { x = {diff: '', binary: false}; if (reviewCwd() === cwd) toast(e.message); }
+  if (reviewCwd() !== cwd) return;
   R.diffs[f.path] = x;
   renderReview();
 }
@@ -214,31 +236,32 @@ async function addComment(path, line, side, code) {
   renderReview();
 }
 async function revert(f) {
+  const cwd = reviewCwd();
   const msg = f.untracked || f.kind === '新增' ? `把新文件 ${f.path} 移到废纸篓？` : `撤销 ${f.path} 的所有改动，恢复成最近一次提交的内容？`;
   if (!confirm(msg)) return;
-  try { await api('git-revert', {cwd: S.cwd, path: f.path}); delete R.diffs[f.path]; toast('已撤销'); loadReview(true); } catch (e) { toast(e.message); }
+  try { await api('git-revert', {cwd, path: f.path}); if (reviewCwd() === cwd) { delete R.diffs[f.path]; loadReview(true); } toast('已撤销'); } catch (e) { toast(e.message); }
 }
 async function reviewAct(a, d) {
   if (!a) return;
   if (a === 'sendcm') {
-    const txt = '请根据下面的审阅意见修改：\n\n' + R.comments.map((c, i) => `${i + 1}. \`${c.path}\` 第 ${c.line} 行${c.code ? `（\`${c.code}\`）` : ''}：${c.text}`).join('\n');
+    const txt = `请根据下面的审阅意见修改仓库 ${d.top}：\n\n` + R.comments.map((c, i) => `${i + 1}. \`${c.path}\` 第 ${c.line} 行${c.code ? `（\`${c.code}\`）` : ''}：${c.text}`).join('\n');
     const inp = $('#input'); inp.value = (inp.value.trim() ? inp.value.replace(/\s+$/, '') + '\n\n' : '') + txt; inp.dispatchEvent(new Event('input')); inp.focus();
     R.comments = []; renderReview(); toast('已填入输入框，确认后发送');
   } else if (a === 'clearcm') { R.comments = []; renderReview(); }
-  else if (a === 'claude') C.sendText('请检查当前未提交的改动，写好提交说明后提交。不要推送。');
+  else if (a === 'claude') C.sendGitCommit(d.top);
   else if (a === 'commit') {
     const paths = d.files.filter(f => R.checked[f.path]).map(f => f.path);
     if (!paths.length) { toast('先勾选要提交的文件'); return; }
     const m = await askText(`提交 ${paths.length} 个文件，填写提交说明`, '', true);
     if (!m || !m.trim()) return;
-    try { await api('git-commit', {cwd: S.cwd, message: m.trim(), paths}); toast('已提交'); R.diffs = {}; R.checked = {}; loadReview(true); } catch (e) { toast(e.message); }
+    try { await api('git-commit', {cwd: d.top, message: m.trim(), paths}); toast('已提交'); if (reviewCwd() === d.top) { R.diffs = {}; R.checked = {}; loadReview(true); } } catch (e) { toast(e.message); }
   } else if (a === 'push') {
     if (!confirm(`把分支 ${d.branch} 推送到远端？\n${d.remote || ''}`)) return;
     toast('正在推送…');
-    try { const r = await api('git-push', {cwd: S.cwd}); toast('推送完成'); loadReview(true); console.log(r.out); } catch (e) { toast(e.message); }
+    try { const r = await api('git-push', {cwd: d.top}); toast('推送完成'); loadReview(true); console.log(r.out); } catch (e) { toast(e.message); }
   } else if (a === 'pr') {
     if (!confirm(`为分支 ${d.branch} 发起合并请求？`)) return;
-    try { const r = await api('git-pr', {cwd: S.cwd}); toast('已创建：' + r.url); if (r.url) api('open-url', {url: r.url}); } catch (e) { toast(e.message); }
+    try { const r = await api('git-pr', {cwd: d.top}); toast('已创建：' + r.url); if (r.url) api('open-url', {url: r.url}); } catch (e) { toast(e.message); }
   }
 }
 
@@ -657,8 +680,9 @@ document.addEventListener('keydown', e => {
 });
 
 /* ================= 事件接入 ================= */
-let lastCwd = null, evTimer = null;
+let lastCwd = null, lastSid = null, evTimer = null;
 C.onLoad = d => {
+  if (d.sid !== lastSid) { lastSid = d.sid; C.setGitReview(''); }
   updateCtx();
   if (R.agSid !== S.cur) { R.agents = []; R.shells = []; R.agOpen = {}; updateTaskBtn(); loadTasks(); }
   if (d.cwd !== lastCwd) { lastCwd = d.cwd; R.review = null; R.diffs = {}; R.checked = {}; R.open = {}; R.comments = []; if (!document.hidden) api('prewarm', {cwd: d.cwd}).catch(() => {}); }

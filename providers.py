@@ -444,6 +444,88 @@ class PConv:
 
 
 # ---------------------------------------------------------------- 对话表
+class LocalCodex(PConv):
+    """本机历史的惰性视图；只有用户继续/修改时才保存工作台副本。"""
+    def __init__(self, sid, info, zstd=None):
+        super().__init__(sid, 'codex', info['cwd'], info['created'])
+        self.zstd, self.history_sig = zstd, None
+        self.persisted, self.loaded = True, False
+        self.update_history(info)
+
+    def update_history(self, info):
+        self.meta.update(native=info['native'], title=info['title'], history_source=info['path'], native_archived=info['archived'])
+        if not self.busy:
+            self.cwd, self.meta['cwd'], self.mtime = info['cwd'], info['cwd'], info['mtime']
+
+    def source_signature(self):
+        st = os.stat(self.meta['history_source'])
+        return st.st_ino, st.st_size, st.st_mtime_ns
+
+    def ensure_loaded(self):
+        if os.path.exists(self.path):
+            return super().ensure_loaded()
+        with self.lock:
+            if self.busy and self.loaded:
+                return
+            try:
+                sig = self.source_signature()
+                if self.loaded and sig == self.history_sig:
+                    return
+                from local_history import CodexTranscript
+                items = CodexTranscript(self.meta['history_source']).read(self.zstd)
+            except (OSError, ValueError) as e:
+                raise ValueError('读取本机 Codex 历史失败：' + str(e)) from e
+            self.items, self.byid, self.n = items, {it['id']: it for it in items}, 0
+            self.history_sig, self.loaded = sig, True
+
+    def write(self, row):
+        with self.lock:
+            if not os.path.exists(self.path):
+                self.ensure_loaded()
+                os.makedirs(CONV_DIR, exist_ok=True)
+                tmp = self.path + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    f.write(json.dumps(dict(self.meta, t='meta'), ensure_ascii=False) + '\n')
+                    for item in self.items:
+                        if row.get('t') == 'new' and item.get('id') == (row.get('it') or {}).get('id'):
+                            continue  # 当前新增条目由下面的 write 写入，不重复放进历史快照
+                        f.write(json.dumps({'t': 'new', 'it': item}, ensure_ascii=False) + '\n')
+                os.replace(tmp, self.path)
+            super().write(row)
+
+
+HISTORY_INDEX = None
+
+
+def sync_history(force=False):
+    global HISTORY_INDEX
+    from local_history import CodexIndex
+    env = ADAPTERS['codex'].env() if 'codex' in ADAPTERS else {}
+    home = os.path.realpath(os.path.expanduser(env.get('CODEX_HOME') or os.path.join(NS['HOME'], '.codex')))
+    if HISTORY_INDEX is None or HISTORY_INDEX.home != home:
+        HISTORY_INDEX = CodexIndex(home, which('zstd'))
+    rows = HISTORY_INDEX.scan(force)
+    conf = NS['load_conf']()
+    hidden = set(conf.get('hidden_codex_history', []))
+    with LOCK:
+        known = {c.meta.get('native'): c for c in CONVS.values() if c.prov == 'codex' and not c.dropped}
+        present = set()
+        for info in rows:
+            native = info['native']
+            if native in hidden:
+                continue
+            present.add(native)
+            c = known.get(native)
+            if isinstance(c, LocalCodex):
+                c.update_history(info)
+            elif c is None:
+                sid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'codex-local-history:' + native))
+                CONVS[sid] = LocalCodex(sid, info, HISTORY_INDEX.zstd)
+        for sid, c in list(CONVS.items()):
+            if isinstance(c, LocalCodex) and c.meta.get('native') not in present and not c.busy and not os.path.exists(c.path):
+                CONVS.pop(sid, None)
+
+
 def owns(sid):
     return bool(sid) and sid in CONVS
 
@@ -535,7 +617,9 @@ def payload(c, b=None):
     toc, chg = NS['hidden_index'](items[:hid])
     a = ADAPTERS.get(c.prov)
     return {'sid': c.sid, 'cwd': c.cwd, 'title': c.title(), 'items': items[hid:], 'hidden': hid, 'toc': toc, 'chg': chg,
-            'runner': c.public_state(), 'model': (a.cur_model(c) if a else '') or None, 'recent': False,
+            'runner': c.public_state(), 'model': (a.cur_model(c) if a else '') or None,
+            'recent': bool(isinstance(c, LocalCodex) and not os.path.exists(c.path) and c.history_sig
+                           and time.time() - c.history_sig[2] / 1_000_000_000 < 30),
             'opts': c.opts(), 'perms': [e['req'] for e in list(NS['PERMS'].values()) if e['req'].get('sid') == c.sid],
             'open': False, 'mtime': c.mtime, 'exit': None, 'interrupted': NS['MARKS']['interrupted'].get(c.sid),
             'compacts': [], 'prov': c.prov, 'provLabel': LABEL.get(c.prov, c.prov), 'native': c.meta.get('native') or '',
@@ -689,6 +773,10 @@ def api_delete(b):
     G = NS['G']
     with G:
         conf = NS['load_conf']()
+        if c.prov == 'codex' and c.meta.get('native'):
+            hidden = conf.setdefault('hidden_codex_history', [])
+            if c.meta['native'] not in hidden:
+                hidden.append(c.meta['native'])
         conf['archived'] = [x for x in conf.get('archived', []) if x != c.sid]
         conf.get('names', {}).pop(c.sid, None)
         conf['pinned'] = [x for x in conf.get('pinned', []) if x != c.sid]
@@ -701,7 +789,23 @@ def api_session_path(b):
     c = get(b.get('sid') or '')
     if not c.persisted:
         raise ValueError('这个对话还没有记录文件')
-    return {'path': c.path}
+    return {'path': c.path if os.path.exists(c.path) else c.meta.get('history_source') or c.path}
+
+
+def api_archive(b):
+    c = get(b.get('sid') or '')
+    on = bool(b.get('on', True))
+    with NS['G']:
+        conf = NS['load_conf']()
+        archived = [sid for sid in conf.get('archived', []) if sid != c.sid]
+        if on:
+            archived.append(c.sid)
+        conf['archived'] = archived
+        if c.meta.get('history_source'):
+            conf.setdefault('history_archive', {})[c.sid] = on
+        NS['save_conf'](conf)
+    emit({'type': 'sessions'})
+    return {'ok': True}
 
 
 def api_prov_status(b):
@@ -808,13 +912,22 @@ def search_convs(q, limit=40):
     for c in list(CONVS.values()):
         if c.dropped or not c.persisted:
             continue
+        external = isinstance(c, LocalCodex) and not os.path.exists(c.path)
         try:
-            mt = os.path.getmtime(c.path)
+            mt = os.path.getmtime(c.meta['history_source'] if external else c.path)
         except OSError:
             continue
         d = SEARCH_CACHE.get(c.sid)
         if not d or d[0] != mt:
-            txt = search_text(c.path)
+            if external:
+                try:
+                    c.ensure_loaded()
+                except ValueError:
+                    continue
+                txt = '\n'.join(str(it.get(k) or '') for it in c.items if it.get('k') in ('user', 'text', 'tool')
+                                for k in ('text', 'in', 'desc', 'path'))[:3_000_000]
+            else:
+                txt = search_text(c.path)
             d = SEARCH_CACHE[c.sid] = (mt, txt, txt.lower())
         i = d[2].find(ql)
         if i < 0:
@@ -919,7 +1032,8 @@ def merge_projects(res):
             res.append(g)
         att = c.attention()
         alive = bool(c.attached or c.busy or c.queue)
-        g['sessions'].append({'sid': c.sid, 'title': names.get(c.sid) or c.title(), 'mtime': c.mtime, 'archived': c.sid in archived,
+        is_archived = conf.get('history_archive', {}).get(c.sid, c.sid in archived or bool(c.meta.get('native_archived')))
+        g['sessions'].append({'sid': c.sid, 'title': names.get(c.sid) or c.title(), 'mtime': c.mtime, 'archived': is_archived,
                               'renamed': c.sid in names, 'pinned': pinned.index(c.sid) + 1 if c.sid in pinned else 0, 'wt': None,
                               'done_at': NS['MARKS']['done_at'].get(c.sid, 0), 'resumable': c.sid in NS['MARKS']['interrupted'],
                               'intr_at': (NS['MARKS']['interrupted'].get(c.sid) or {}).get('t', 0),
@@ -973,7 +1087,7 @@ def setup(ns):
 
     mine = {'open': api_open, 'page': api_page, 'send': api_send, 'interrupt': api_interrupt, 'send-now': api_send_now,
             'unqueue': api_unqueue, 'stop': api_stop, 'control': api_control, 'delete': api_delete,
-            'session-path': api_session_path}
+            'session-path': api_session_path, 'archive': api_archive}
     mine.update(CLAUDE_ONLY)
     for name, fn in mine.items():
         _wrap(API, name, fn)
@@ -984,7 +1098,11 @@ def setup(ns):
     def projects(b):
         d = orig_projects(b)
         try:
-            merge_projects(d.get('projects') or [])
+            sync_history()
+        except Exception as e:
+            log('读取本机 Codex 历史失败', repr(e))
+        try:
+            d['projects'] = merge_projects(d.get('projects') or [])
         except Exception as e:
             log('合并左栏出错', repr(e))
         return d
@@ -1074,6 +1192,14 @@ def loop():
             except Exception as e:
                 log('后台循环出错', repr(e))
         if k % 33 == 0:
+            for c in list(CONVS.values()):
+                if isinstance(c, LocalCodex) and c.loaded and not c.busy and not os.path.exists(c.path):
+                    try:
+                        if c.source_signature() != c.history_sig:
+                            c.loaded = False
+                            emit({'type': 'reset', 'sid': c.sid})
+                    except OSError:
+                        pass
             if busy_list():
                 try:
                     NS['BUS'].last_seen = time.time()

@@ -6252,6 +6252,7 @@ API.update({'turn-changes': CK.api_turn_changes, 'turn-diff': CK.api_turn_diff, 
             'mark-seen': api_mark_seen, 'clear-interrupted': api_clear_interrupted})
 import webpick; webpick.setup(PORT, STATIC_DIR, log); API.update({'wp-pick': webpick.api_wp_pick})  # 第十五轮 G：网页预览点选元素（只转发本机回环地址，见 webpick.py）
 import remote as RM; RM.setup(globals())  # 第十六轮 R：Tailscale 远程访问（鉴权、配对、设备、开关、防休眠），见 remote.py
+import ai_hub_control as AH; AH.setup(globals())  # 可选 AI-HUB：设置页里的宿主状态与启停
 import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigravity 对话（providers.py、prov_codex.py、prov_acp.py），接管这两家对话的接口，Claude 不变
 import quota_hub as QH; QH.setup(globals())  # 第十七轮 U：三家额度快照（quota_hub.py）、定时读取、预警，扩展 quota 接口
 import usage_p as UP; UP.setup(globals())  # 第十七轮 U：用量含终端和其他客户端（usage_p.py 管 Codex、Antigravity，Claude 仍是 usage.py），扩展 usage 接口

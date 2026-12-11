@@ -1,0 +1,8 @@
+{
+  "name": "cwb-ai-hub-host",
+  "private": true,
+  "description": "Optional isolated DSH runtime for AI-HUB compatibility with pty-cli-workbench",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
+  }
+}

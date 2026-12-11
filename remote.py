@@ -58,6 +58,7 @@ BLOCK = {
     'open-with': '远程页面不能在电脑上打开应用', 'open-url': '远程页面不能在电脑上打开网页', 'pick-files': '远程页面不能弹出电脑上的选择框',
     'add-folder': '远程页面不能弹出电脑上的选择框', 'skill-pick': '远程页面不能弹出电脑上的选择框', 'notify': '远程页面不能发电脑上的通知',
     'restart-service': '远程页面不能重启后台服务（电脑上没开 App 时，重启后没人把它拉起来）',
+    'ai-hub-status': 'AI-HUB 宿主管理只在本机工作台开放', 'ai-hub-start': 'AI-HUB 宿主管理只在本机工作台开放', 'ai-hub-stop': 'AI-HUB 宿主管理只在本机工作台开放',
     'ui-open': '只给本机用', 'ui-web': '只给本机用', 'ui-shot': '只给本机用', 'ui-shot-ack': '只给本机用', 'ui-shot-done': '只给本机用',
 }
 REMOTE_OK = {'remote-me', 'remote-add-folder'}  # remote-* 里远程页面能用的（remote-forget 在 gate 里直接处理）

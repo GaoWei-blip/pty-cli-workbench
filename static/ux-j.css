@@ -293,3 +293,12 @@ html.native-inset:not(.native-fs) .sj-scrim{padding-top:38px}
 .sj-qnone{font-size:12.5px;padding:4px 0}
 .sj-qerr{color:var(--red)}
 @container (max-width:520px){.sj-q{grid-template-columns:56px minmax(60px,1fr) 40px}.sj-qm{grid-column:2/-1;margin-top:-4px}}
+
+/* AI-HUB：原面板占满设置页剩余高度；本页自身不再叠一层滚动 */
+.sj-body[data-sec=aiHub]{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0}
+.sj-body[data-sec=aiHub] .sj-hd,.sj-body[data-sec=aiHub] .sj-grp,.sj-body[data-sec=aiHub] .sj-ai-actions,.sj-body[data-sec=aiHub] .sj-none{flex:none}
+.sj-ai-actions{display:flex;gap:8px;margin:0 0 12px}
+.sj-ai-frame{flex:1;min-height:0;margin:0 calc(-1 * var(--sj-px));border-top:1px solid var(--line);background:var(--surface)}
+.sj-ai-frame iframe{display:block;width:100%;height:100%;min-height:220px;border:0}
+.sj-body[data-sec=aiHub] .sj-none{margin-bottom:16px}
+@media (max-height:560px){.sj-body[data-sec=aiHub]{overflow-y:auto}.sj-ai-frame{flex:none;height:360px}}

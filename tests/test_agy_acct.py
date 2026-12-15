@@ -2,9 +2,11 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import Mock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix='cwb-agyacct-')
@@ -124,6 +126,59 @@ def t_head_re():
     check(m and m.groups() == ('1.5.17', 'someone@example.co.uk', None), '没有套餐时也认得出邮箱')
 
 
+def t_login_status():
+    with patch.dict(os.environ):
+        os.environ.pop('CWB_AGY_ACCT_CMD', None)
+        with patch.object(AA.subprocess, 'run') as run, patch.object(AA, 'read_screen') as screen:
+            run.return_value = Mock(returncode=0, stdout='\x1b[32mSigned in as current.user@example.co.uk (Google OAuth).\x1b[0m\n', stderr='')
+            v = AA.api_agy_account({'refresh': True})['account']
+            check(v['email'] == 'current.user@example.co.uk' and not v['error'] and not screen.called,
+                  '官方登录状态直接读邮箱，不启动会卡在首次引导的交互界面')
+            check(not v['plan'] and run.call_args.args[0][-2:] == ['login', '--status'],
+                  '只调用只读状态命令，Google OAuth 不当作套餐')
+
+            fallback = {'email': 'legacy@example.com', 'plan': 'Google AI Pro', 'version': '1.5.17'}
+            screen.return_value = fallback
+            run.return_value = Mock(returncode=2, stdout='', stderr='unknown command: login')
+            found = Mock()
+            check(AA.read_account(found) == fallback and screen.call_args.args == (found,),
+                  '旧版本不支持登录状态命令时，仍读启动屏幕并传递套餐回调')
+
+            screen.reset_mock()
+            run.return_value = Mock(returncode=1, stdout='', stderr="Error: not signed in; run 'agy login' to sign in")
+            try:
+                AA.read_account()
+                check(False, '官方状态未登录应报错')
+            except ValueError as e:
+                check('还没登录' in str(e) and not screen.called, '官方状态未登录时明确提示，不启动交互登录')
+
+            run.return_value = Mock(returncode=1, stdout='Signed in as stale@example.com (Google OAuth).', stderr='failed')
+            check(AA.read_account() == fallback, '失败命令输出里的邮箱不视为已登录账号')
+
+            screen.reset_mock()
+            run.side_effect = subprocess.TimeoutExpired(['agy', 'login', '--status'], 10)
+            try:
+                AA.read_account()
+                check(False, '状态查询超时应报错')
+            except ValueError as e:
+                check('查询超时' in str(e) and not screen.called, '状态查询超时给出提示，不再启动交互界面')
+
+    with patch.object(AA.subprocess, 'run') as run, patch.object(AA, 'read_screen', return_value=fallback):
+        check(AA.read_account() == fallback and not run.called, '测试替身命令仍直接读屏幕，不调用真实 agy')
+
+
+def t_onboarding():
+    cmd = [PY, '-c', 'import time; print("Welcome to Antigravity CLI!\\nChoose your color scheme:", flush=True); time.sleep(30)']
+    with patch.dict(os.environ, CWB_AGY_ACCT_CMD=json.dumps(cmd)):
+        t0 = time.time()
+        try:
+            AA.read_account()
+            check(False, '首次引导页应明确提示')
+        except ValueError as e:
+            check('完成首次设置' in str(e) and time.time() - t0 < 3,
+                  '旧版本停在配色引导时立即明确提示，不误报界面改版')
+
+
 def t_plan_late():
     keep = os.environ['CWB_AGY_ACCT_CMD']
     os.environ['CWB_AGY_ACCT_CMD'] = json.dumps([PY, FAKE_LATE])
@@ -224,7 +279,7 @@ def main():
     PV.ADAPTERS['agy'] = Fake()
     PV.ADAPTERS['agy'].rpc = object()  # 当作 agy 进程在跑（stop_proc 被换成计数）
     try:
-        for f in (t_registered, t_read, t_head_re, t_plan_late, t_switch_ok, t_switch_fail, t_cancel, t_busy):
+        for f in (t_registered, t_read, t_head_re, t_login_status, t_onboarding, t_plan_late, t_switch_ok, t_switch_fail, t_cancel, t_busy):
             try:
                 f()
             except Exception as e:

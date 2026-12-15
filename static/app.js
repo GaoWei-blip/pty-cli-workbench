@@ -479,8 +479,11 @@ function addItem(it, batch) {
       if (it.k === 'error') S.turn.flag = 'err';
       else if (it.k === 'note' && it.text === '已中断') S.turn.flag = 'int';
     }
-    // 工具调用或系统消息写进来时，前面那段正文一定已经落地，旧预览直接收掉
-    if (it.k === 'sys' || it.k === 'tool' || (it.k === 'text' && !(S.runner && S.runner.busy))) { S.liveTxt = ''; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; } }
+    // 工具调用或系统消息写进来时，前面那段正文一定已经落地，旧预览直接收掉；协议提供方的正文落地时也立即收掉旧预览
+    if (it.k === 'sys' || it.k === 'tool' || (it.k === 'text' && (!(S.runner && S.runner.busy) || (S.runner && S.runner.prov)))) {
+      S.liveTxt = ''; if (S.runner && S.runner.prov && it.k === 'text') S.runner.live = '';
+      if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; }
+    }
     if (S.liveEl && S.liveEl.parentNode === S.tl) S.tl.appendChild(S.liveEl);
     for (const p of S.pendings) feed.appendChild(p);
     if (it.k === 'text' && S.liveEl) renderLive(S.runner);
@@ -1080,14 +1083,20 @@ let gi = 0;
 setInterval(() => { if (S.spinEl && !S.spinEl.classList.contains('done')) S.spinEl.querySelector('.sg').textContent = GLYPHS[gi = (gi + 1) % GLYPHS.length]; }, 140);
 /* ---- 实时预览：回复生成中，先显示后台终端屏幕上正在出的字；写进记录后换成正式排版 ---- */
 const normTxt = t => (t || '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/```[\w+-]*/g, '').replace(/[\s*#>`_\-|•·:：\u2500-\u257f]/g, '');
-function liveLanded(txt) {
-  const head = normTxt(txt).slice(0, 40);
-  if (!head) return true;
+function liveLanded(txt, active) {
+  const nc = normTxt(txt);
+  if (!nc) return true;
+  const head = nc.slice(0, 40);
   const vals = [...S.byId.values()];
   for (let i = vals.length - 1; i >= 0; i--) {
     const it = vals[i];
     if (it.k === 'user' || it.k === 'sys') break;
-    if (it.k === 'text' && normTxt(it.text).includes(head)) return true;
+    if (it.k !== 'text') continue;
+    const nt = normTxt(it.text);
+    if (!nt) continue;
+    if (nt === nc) return true;
+    if (!active && nt.includes(head)) return true;
+    if (nc.length >= 24 && nt.length >= nc.length && nt.includes(head)) return true;
   }
   return false;
 }
@@ -1118,22 +1127,47 @@ function liveMd(box, txt) {
   if (last && last.tagName === 'PRE') last = last.querySelector('code') || last;
   if (last) last.classList.add('lv');
 }
+let liveTimer = 0;
 function renderLive(st) {
   /* CLI 停止转圈后要过一两秒才把正文写进记录：这段时间保留最后一次预览，等正式正文到了再换，避免中间空白。
-     新的一段要连续出现两次才显示，屏幕重绘时一闪而过的内容不上界面 */
+     Claude 来自终端屏幕抓取，新段做轻量防抖（120ms）过滤单帧重绘闪烁，且同一段往后长或窗口滚动时不重置计时；
+     Codex / Antigravity 来自协议流式分块，直接渲染不做防抖。 */
+  if (liveTimer) { clearTimeout(liveTimer); liveTimer = 0; }
   if (S.liveSid !== S.cur) { S.liveTxt = ''; S.liveCand = null; S.liveSid = S.cur; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; } }
+  const isProv = !!(st && st.prov);
   let cur = st && st.alive && st.busy && (!st.sid || st.sid === S.cur) ? (st.live || '') : '';
-  if (cur && toolish(cur)) cur = '';
-  const key = normTxt(cur).slice(0, 24);
-  if (cur && normTxt(S.liveTxt).slice(0, 24) !== key) {
-    if (!S.liveCand || S.liveCand.key !== key) S.liveCand = {key, t: Date.now()};
-    if (Date.now() - S.liveCand.t < 350) cur = '';
+  if (cur && !isProv && toolish(cur)) cur = '';
+  if (!cur) {
+    S.liveCand = null;
+  } else if (!isProv) {
+    const nc = normTxt(cur), np = normTxt(S.liveTxt);
+    if (!nc) {
+      S.liveCand = null; cur = '';
+    } else {
+      const same = !!np && (nc.startsWith(np.slice(0, 24)) || (np.length > 200 && nc.includes(np.slice(-120, -40))));
+      if (same) {
+        S.liveCand = null;
+      } else {
+        const key = nc.slice(0, 24);
+        if (!S.liveCand || !nc.startsWith(S.liveCand.key)) S.liveCand = {key, t: Date.now()};
+        else if (key.length > S.liveCand.key.length) S.liveCand.key = key;
+        const wait = 120 - (Date.now() - S.liveCand.t);
+        if (wait > 0) {
+          cur = '';
+          liveTimer = setTimeout(() => { liveTimer = 0; renderLive(S.runner); }, wait);
+        } else {
+          S.liveCand = null;
+        }
+      }
+    }
+  } else {
+    S.liveCand = null;
   }
   if (cur) { S.liveTxt = cur; S.liveAt = Date.now(); }
   else if (S.liveTxt && Date.now() - (S.liveAt || 0) > 30000) S.liveTxt = '';
   const txt = S.liveTxt || '';
   let el = S.liveEl;
-  if (!txt || liveLanded(txt)) { S.liveTxt = ''; if (el) { el.remove(); S.liveEl = null; } return; }
+  if (!txt || liveLanded(txt, !!cur)) { S.liveTxt = ''; if (el) { el.remove(); S.liveEl = null; } return; }
   const stick = nearBottom();
   if (!el) { el = document.createElement('div'); el.className = 'it textblock live'; el.innerHTML = '<div class="md"></div>'; S.liveEl = el; }
   if (!S.tl) { S.tl = document.createElement('div'); S.tl.className = 'tl'; $('#feed').appendChild(S.tl); for (const p of S.pendings) $('#feed').appendChild(p); }

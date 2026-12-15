@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, '.venv', 'bin', 'python')
@@ -209,17 +210,35 @@ def t_agy(check, S, QH, agylog):
     p = QH.get('agy', max_age=0)
     labels = [w['label'] for w in p['windows']]
     check(p['ok'] and labels == ['Gemini · 5 小时', 'Gemini · 每周', 'Claude 与 GPT（共享）· 5 小时', 'Claude 与 GPT（共享）· 每周'],
-          f'agy：/quota 两组×两窗口，Gemini 在前（{labels}）')
+          f'agy：usage 两组×两窗口，Gemini 在前（{labels}）')
     gw = next(w for w in p['windows'] if w['id'] == 'gemini-weekly')
     check(abs(gw['usedPercent'] - 85) < 1e-6 and gw['kind'] == 'week' and gw['windowMins'] == 10080 and gw.get('resetsAt'),
           '已用％＝(1−remaining_fraction)×100')
     tw = next(w for w in p['windows'] if w['id'] == '3p-5h')
     check('resetsAt' not in tw and 'pace' not in tw, 'T3 summaryResetTime：没动过的桶不给重置时间（不画匀速线）')
     calls = [json.loads(l) for l in open(agylog)]
-    check(calls[-1]['argv'] == ['-p', '/quota', '--output-format', 'json'] and calls[-1]['cwd'].endswith('quota-agy-cwd'),
-          'agy：命令行默认数据目录（不带 --app-data-dir），在空目录里运行')
+    check(calls[-1]['argv'] == ['usage', '--output-format', 'json'] and calls[-1]['cwd'].endswith('quota-agy-cwd'),
+          'agy：专用只读 usage 命令，命令行默认数据目录（不带 --app-data-dir），在空目录里运行')
     d = json.load(open(QH.agy_file()))
     check(d.get('id') == 'agy' and d.get('windows') and d.get('lastGood'), 'agy：结果写 data/quota-agy.json（X1 的 P 结构）')
+    E('FAKEAGY_MODE', 'direct')
+    p = QH.get('agy', max_age=0)
+    check(p['ok'] and len(p['windows']) == 4, 'agy：usage 直接返回 groups 时也能读出额度')
+    E('FAKEAGY_MODE', 'verify')
+    logs = []
+    with patch.dict(QH.NS, log=lambda *a: logs.append(a)):
+        p = QH.get('agy', max_age=0)
+    check(not p['ok'] and p['unavailable']['reason'] == 'verificationRequired'
+          and '浏览器验证' in p['unavailable']['text'] and 'agy usage' in p['unavailable']['text']
+          and len(p['lastGood']['windows']) == 4,
+          'agy：账号资格验证失败时显示验证步骤，保留上次窗口')
+    detail = json.dumps([logs, json.load(open(QH.agy_file()))])
+    check('fake-verification-secret' not in detail and 'accounts.google.com' not in detail,
+          'agy：一次性验证链接不写入日志或额度缓存')
+    E('FAKEAGY_MODE', 'signedout')
+    p = QH.get('agy', max_age=0)
+    check(not p['ok'] and p['unavailable']['reason'] == 'signedOut' and '还没登录' in p['unavailable']['text'],
+          'agy：未登录时明确提示登录，不再显示笼统读取失败')
     E('FAKEAGY_MODE', 'apikey')
     p = QH.get('agy', max_age=0)
     check(not p['ok'] and p['unavailable'] == {'reason': 'unsupported', 'text': '这种登录方式没有额度'} and len(p['lastGood']['windows']) == 4,

@@ -1882,8 +1882,9 @@ class Runner:
     def _reader(self):
         end = None
         while end is None:
+            rem = min(0.25, 0.05 - (time.monotonic() - self.last_an)) if self.dirty else 0.25
             try:
-                item = self.inbox.get(timeout=0.25)
+                item = self.inbox.get_nowait() if rem <= 0 else self.inbox.get(timeout=rem)
             except queue.Empty:
                 item = None
             n = 0
@@ -1909,7 +1910,7 @@ class Runner:
                     item = self.inbox.get_nowait()
                 except queue.Empty:
                     item = None
-            if end is None and self.dirty and time.time() - self.last_an > 0.12:
+            if end is None and self.dirty and time.monotonic() - self.last_an >= 0.05:
                 try:
                     self.analyze()
                 except Exception as e:
@@ -2000,7 +2001,7 @@ class Runner:
             return [norm_line(l) for l in safe_display(self.screen, crop)]
 
     def analyze(self, force=False):
-        self.dirty, self.last_an = False, time.time()
+        self.dirty, self.last_an = False, time.monotonic()
         lines = self.screen_lines()
         held = False  # 11-25：屏幕上有弹窗但暂时不报（hold_dialog），这期间也算在等人，不被当成空闲回收
         rules = [i for i, l in enumerate(lines) if RULE_RE.match(l.strip())]
@@ -6290,9 +6291,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, f.read(), CTYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
 
     def _sse(self):
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
         q = BUS.add()
         try:
@@ -6386,10 +6392,9 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- 主循环
 def poll_loop():
-    k = 0
+    last_upg = last_idle = time.time()
     while True:
-        time.sleep(0.4)
-        k += 1
+        time.sleep(0.15)
         now = time.time()
         RM.tick(now)  # 第十六轮 R：远程开着时刷新 BUS.last_seen（不因“30 分钟没有窗口连接”退出），防休眠、写回设备最近访问
         for sid, t in list(TRANSCRIPTS.items()):
@@ -6408,30 +6413,33 @@ def poll_loop():
                 except Exception:
                     pass
             r.sync_meta()  # 第十三轮 E：meta 有变化就写回 ptyd（预热、无人值守、空闲后重启等标记）
-        if k % 3 == 0:
+        if now - last_upg >= 1.2:
+            last_upg = now
             maybe_upgrade()
-        if k % 150 == 0 and not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
-            if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
-                # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
-                log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
-                rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
-                for r in rs:
-                    r.stop()
-                end = time.time() + 10
-                while time.time() < end and any(r.state.get('alive') for r in rs):
-                    time.sleep(0.2)
-                if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
-                    log('关闭途中又有事要做，不退出')
-                    continue
-                try:
-                    PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
-                except Exception:
-                    pass
-                try:
-                    open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
-                except OSError:
-                    pass
-                os.kill(os.getpid(), signal.SIGTERM)
+        if now - last_idle >= 60:
+            last_idle = now
+            if not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
+                if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
+                    # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
+                    log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
+                    rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
+                    for r in rs:
+                        r.stop()
+                    end = time.time() + 10
+                    while time.time() < end and any(r.state.get('alive') for r in rs):
+                        time.sleep(0.2)
+                    if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
+                        log('关闭途中又有事要做，不退出')
+                        continue
+                    try:
+                        PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
+                    except Exception:
+                        pass
+                    try:
+                        open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
+                    except OSError:
+                        pass
+                    os.kill(os.getpid(), signal.SIGTERM)
 
 
 UPG = {'ok': 0}

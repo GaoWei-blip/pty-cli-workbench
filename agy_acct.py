@@ -5,8 +5,8 @@
   所以只做“切换当前登录的账号”，不做多账号并存；工作台不读、不写钥匙串。
 - `agy acp --login` 在已经登录时也会打开浏览器重新走 Google 登录，登录成功就退出（退出码 0），新账号覆盖旧的；
   终端里的 agy 跟着换，旧的 Antigravity 对话换账号后照样能续接。
-- 当前账号：ACP 的 initialize 不给；交互界面 `agy` 的开头写着“Antigravity CLI <版本>”下一行“<邮箱> (<套餐>)”。
-  这里在伪终端里起一次 `agy`（在 HOME 下，约 5 秒）读出这两行就关掉，只读它显示出来的内容。结果缓存，打开设置页才读。
+- 当前账号：优先用 `agy login --status` 读取邮箱，不受交互界面的首次引导影响；不支持该命令的旧版本，
+  在伪终端里起一次 `agy` 读“Antigravity CLI <版本> / <邮箱> (<套餐>)”后关闭。结果缓存，打开设置页才读。
 
 切换流程（api_agy_login start）：有 Antigravity 对话在回复、排队、等确认或子代理在跑时拒绝；
 停掉工作台的 agy 进程（下次用到时自己再起）→ 伪终端里跑 `agy acp --login --app-data-dir antigravity-cwb`（它自己开浏览器，
@@ -40,6 +40,7 @@ HEAD_RE = re.compile(r'Antigravity CLI\s+v?([\d.]+)[^\n]*\n[^\n@]*?([\w.+-]+@[\w
 EMAIL_RE = re.compile(r'[\w.+-]+@([\w-]+(?:\.[\w-]+)+)')
 URL_RE = re.compile(r'https://[^\s\x1b"\'<>]+')
 ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>]')
+STATUS_RE = re.compile(r'^Signed in as\s+([\w.+-]+@[\w-]+(?:\.[\w-]+)+)(?=[\s.(]|$)', re.I | re.M)
 
 
 def log(*a):
@@ -108,6 +109,24 @@ def kill_group(p):
             pass
 
 
+def read_account(found=None):
+    """新版本直接读官方登录状态；旧版本或测试替身仍用启动屏幕。"""
+    if not os.environ.get('CWB_AGY_ACCT_CMD'):
+        try:
+            p = subprocess.run([exe(), 'login', '--status'], cwd=NS.get('HOME') or os.path.expanduser('~'),
+                               env=env(), capture_output=True, text=True, timeout=min(READ_TIMEOUT, 10))
+        except subprocess.TimeoutExpired:
+            raise ValueError('Antigravity 登录状态查询超时，请稍后刷新') from None
+        txt = ANSI_RE.sub('', p.stdout)
+        m = STATUS_RE.search(txt)
+        if p.returncode == 0 and m:
+            # 括号里的 Google OAuth 是登录方式，不是套餐；状态命令也不提供 CLI 版本。
+            return {'email': m.group(1), 'plan': '', 'version': ''}
+        if p.returncode != 0 and re.search(r'\bnot signed in\b', txt + '\n' + p.stderr, re.I):
+            raise ValueError('Antigravity 还没登录')
+    return read_screen(found)
+
+
 def read_screen(found=None):
     """在伪终端里起一次 agy，读开头的“Antigravity CLI <版本> / <邮箱> (<套餐>)”；读到就关。返回 dict 或抛 ValueError。
     套餐要联网查，常比邮箱晚好几秒（实测服务里 6 秒还没出来）：读到邮箱先调 found(结果)，再最多等 PLAN_WAIT 秒的套餐。"""
@@ -128,7 +147,10 @@ def read_screen(found=None):
                 if not data:
                     break
                 st.feed(data)
-                m = HEAD_RE.search('\n'.join(x.rstrip() for x in scr.display))
+                txt = '\n'.join(x.rstrip() for x in scr.display)
+                if 'Choose your color scheme:' in txt:
+                    raise ValueError('请先在终端运行 agy 完成首次设置，再刷新账号')
+                m = HEAD_RE.search(txt)
                 if m:
                     first = not got
                     got = {'version': m.group(1), 'email': m.group(2), 'plan': (m.group(3) or '').strip()}
@@ -176,7 +198,7 @@ def refresh_acct():
 
     def run():
         try:
-            put(read_screen(put))
+            put(read_account(put))
         except Exception as e:
             with LOCK:
                 ACCT.update(email='', plan='', at=time.time(), error=str(e) if isinstance(e, ValueError) else '读取失败：' + repr(e))

@@ -734,10 +734,12 @@ class AcpAdapter(core.Adapter):
         elif t == 'current_mode_update':
             pv['mode'] = u.get('currentModeId') or pv.get('mode')
             c.dirty = True
+            core.wake()
         elif t == 'config_option_update':
             if isinstance(u.get('configOptions'), list):
                 pv['config'] = u['configOptions']
                 c.dirty = True
+                core.wake()
         elif t == 'session_info_update':
             if u.get('title'):
                 c.set_meta(title=str(u['title'])[:80])

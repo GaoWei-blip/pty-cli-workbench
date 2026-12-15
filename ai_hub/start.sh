@@ -1,6 +1,7 @@
 #!/bin/bash
 # Start the optional, isolated AI-HUB-compatible host for pty-cli-workbench.
 set -euo pipefail
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN_DIR="${AI_HUB_PLUGIN_DIR:-$(cd "$DIR/.." && pwd)/dsh-mobile-plugin}"
 PORT="${CWB_PORT:-47821}"
@@ -30,16 +31,17 @@ if ! command -v pnpm >/dev/null 2>&1; then
   exit 1
 fi
 
-pnpm --dir "$DIR/ai_hub" install --frozen-lockfile
-pnpm --dir "$PLUGIN_DIR" install --frozen-lockfile
 mkdir -p "$PROFILE" "$RUN"
+PNPM_FLAGS=(--config.minimum-release-age=0 --config.strict-dep-builds=false)
+pnpm --dir "$DIR/ai_hub" install --frozen-lockfile "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
+pnpm --dir "$PLUGIN_DIR" install --frozen-lockfile "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
 if [ ! -f "$PROFILE/package.json" ]; then
   node -e 'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({name:"cwb-ai-hub-profile",private:true,dependencies:{"@deepseek-ai/dsh":"0.2.2-rc.5"},dsh:{profile:{bundles:["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}},null,2)+"\n",{mode:0o600})' "$PROFILE/package.json"
 fi
 if [ ! -f "$PROFILE/pnpm-workspace.yaml" ]; then
   printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: true\n' > "$PROFILE/pnpm-workspace.yaml"
 fi
-pnpm --dir "$PROFILE" install --config.auto-install-peers=true
+pnpm --dir "$PROFILE" install --config.auto-install-peers=true "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
 
 nohup node "$PLUGIN_DIR/host.js" >> "$RUN/host.log" 2>&1 < /dev/null &
 echo "$!" > "$PIDFILE"

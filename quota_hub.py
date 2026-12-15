@@ -14,7 +14,7 @@
 - Claude：T3 经 Agent SDK 的 get_usage 和 rate_limit_event 取额度；工作台只读状态栏脚本写的 ~/.claude/.crs-quota.json（G2／G2a，
   不为拿数据启动 claude，不用 SDK、-p、/api/oauth/usage；也是第十四轮已有链路）。
 - Antigravity：T3 用 OAuth 令牌调 Google 内部接口 v1internal:retrieveUserQuotaSummary（要读钥匙串）；工作台改用命令行
-  `agy -p "/quota" --output-format json`（调研 §6.3 不采用逆向接口；PLAN U3）。返回的 groups/buckets 结构与 T3 解析的 Summary 一致（蛇形命名），
+  `agy usage --output-format json`（不采用逆向接口）。返回的 groups/buckets 结构与 T3 解析的 Summary 一致（蛇形命名），
   解析逻辑照 summaryWindows。
 - Codex：T3 在提供方健康检查里顺带读；工作台复用第十六轮 P 的提供方进程（prov_codex.CodexAdapter.read_quota，写 data/quota-codex.json），
   进程不在时临时起一个 `codex app-server` 只做 initialize＋config/read＋account/rateLimits/read（已有链路＋PLAN U3）。
@@ -1079,7 +1079,7 @@ def sort_agy(ws):
 
 
 def refresh_agy():
-    """agy -p "/quota" --output-format json：命令行默认数据目录（不带 --app-data-dir，不碰 antigravity-cwb），只读、不开回合、不耗额度。
+    """agy usage --output-format json：命令行默认数据目录（不带 --app-data-dir，不碰 antigravity-cwb），只读、不开回合、不耗额度。
     有超时（30 秒，T3 同值），单独进程组，超时整组结束。结果写 data/quota-agy.json。"""
     exe = agy_bin()
     prev = read_json(agy_file())
@@ -1097,7 +1097,7 @@ def refresh_agy():
         env['PATH'] = os.environ.get('PATH', '/usr/bin:/bin')
     out, code, err = '', None, ''
     try:
-        proc = subprocess.Popen([exe, '-p', '/quota', '--output-format', 'json'], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen([exe, 'usage', '--output-format', 'json'], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError as e:
         p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 命令运行不了'}
@@ -1126,10 +1126,17 @@ def refresh_agy():
         p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 没有及时返回额度'}
         log('agy 额度：超时', AGY_TIMEOUT)
     elif code != 0:
-        # 用 API key 登录时 /quota 不可用（退出码 2）：T3 记 unsupported
-        p['unavailable'] = ({'reason': 'unsupported', 'text': '这种登录方式没有额度'} if code == 2
-                            else {'reason': 'probeFailed', 'text': '这次没读到 Antigravity 额度'})
-        log('agy 额度：退出码', code, (err or out)[-300:])
+        detail = (err + '\n' + out).lower()
+        if 'not eligible for antigravity' in detail or 'verify your account' in detail:
+            p['unavailable'] = {'reason': 'verificationRequired',
+                                'text': '当前账号需要浏览器验证；在终端运行 agy usage 按提示验证后刷新，或切换账号'}
+        elif 'not signed in' in detail or 'authentication required' in detail:
+            p['unavailable'] = {'reason': 'signedOut', 'text': 'Antigravity 还没登录，请先登录后刷新额度'}
+        else:
+            p['unavailable'] = ({'reason': 'unsupported', 'text': '这种登录方式没有额度'} if code == 2
+                                else {'reason': 'probeFailed', 'text': '这次没读到 Antigravity 额度'})
+        # 错误输出可能带一次性的 Google 验证链接，不将其写入日志。
+        log('agy 额度：退出码', code, p['unavailable']['reason'])
     else:
         try:
             d = json.loads(out.strip().splitlines()[-1] if out.strip() else '{}')
@@ -1138,7 +1145,8 @@ def refresh_agy():
                 d = json.loads(out)
             except Exception:
                 d = {}
-        data = ((d.get('command') or {}).get('data')) if isinstance(d, dict) else None
+        command = d.get('command') if isinstance(d, dict) else None
+        data = command.get('data') if isinstance(command, dict) else d
         ws = agy_windows(data or {}, p['ts']) if isinstance(data, dict) else []
         if ws:
             p.update(ok=True, windows=ws)

@@ -757,7 +757,7 @@ def _leftovers(tmp):
         f = l.strip().split(None, 1)
         if len(f) < 2 or int(f[0]) in me or f[1].startswith(('/bin/zsh -c', '/bin/bash -c', 'zsh -c', 'bash -c')) or 'e2e_r17_U' in f[1]:
             continue
-        if tmp in f[1] or 'tests/fakecodex.py app-server' in f[1] or 'tests/fakeagy -p' in f[1]:
+        if tmp in f[1] or 'tests/fakecodex.py app-server' in f[1] or 'tests/fakeagy usage' in f[1]:
             res.append(l)
     return res
 

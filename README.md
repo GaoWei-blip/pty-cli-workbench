@@ -244,7 +244,7 @@ sequenceDiagram
 - **三家额度监控与节奏预警**：
   - **Claude**：读取状态行写入的 `~/.claude/.crs-quota.json`（5 小时 / 周窗口）；走 CRS 一类中转、而中转方的状态行脚本不认你的新格式 Key 时，可以在 Claude 额度卡上打开「由工作台查询额度」，工作台按脚本同样的两步接口查询并写同一个文件（默认关闭，见「安全与隐私设计」）；
   - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`（ChatGPT 订阅登录）；用第三方服务（自定义 `model_provider`、按量付费）时没有这类窗口，可以在 Codex 额度卡上打开「查询余额」，读取服务的 `/v1/usage`：显示余额，套餐有上限的周期（每天 / 每周 / 每月）作为额度窗口，并显示服务统计的今天 / 本周 / 本月实际花费（默认关闭）；
-  - **Antigravity**：通过 `agy -p "/quota" --output-format json` 读取多组窗口；
+  - **Antigravity**：通过 `agy usage --output-format json` 读取多组窗口；
   - 计算匀速参考刻度与消耗节奏（超前 ≥5% 标偏快、滞后 ≥5% 标偏慢），任一窗口已用 ≥80% 或节奏偏快且剩余 <30% 时主动发送系统预警。
 - **新对话首页**：选 Claude / Codex / Antigravity 的按钮上显示各家最紧窗口的剩余百分比（或中转余额），下方一行列出选中那家最紧的两个窗口和重置倒计时。
 - **费用估算**：Claude 按内置官方价表估算；Codex 在按量付费（第三方服务）时也按内置价表（`usage_p.py` 的 `CODEX_PRICES`，官方调价需手动更新）估算，ChatGPT 订阅登录时不折算成钱。Claude 用量可选「全部客户端 / 只看工作台」（默认全部，含终端和 VS Code 里跑的对话）。

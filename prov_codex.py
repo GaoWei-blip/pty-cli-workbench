@@ -543,6 +543,7 @@ class CodexAdapter(core.Adapter):
                 b = self.outbuf.setdefault((c.sid, ent[1][0]), [c.sid, '', False])
                 b[1] = (b[1] + (p.get('delta') or ''))[-8000:]
                 b[2] = True
+                self.core.wake()
         elif method == 'turn/plan/updated':
             todos = [{'c': s.get('step') or '', 's': {'inProgress': 'in_progress'}.get(s.get('status'), s.get('status') or 'pending')}
                      for s in p.get('plan') or []]

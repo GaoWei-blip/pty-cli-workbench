@@ -172,19 +172,29 @@ class HistoryTests(unittest.TestCase):
 
     def test_claude_default_and_custom(self):
         sid = str(uuid.uuid4())
-        for root in [Path(S.PROJECTS_DIR), self.root / 'claude-custom/projects']:
-            p = root / 'encoded-project' / (sid + '.jsonl')
-            p.parent.mkdir(parents=True)
-            p.write_text(json.dumps({'type': 'user', 'uuid': 'u1', 'cwd': str(self.project), 'message': {'role': 'user', 'content': 'Claude 历史'}}) + '\n' +
+        sid_dup = str(uuid.uuid4())
+        sid_custom = str(uuid.uuid4())
+        p_def = Path(S.PROJECTS_DIR) / 'encoded-project' / (sid + '.jsonl')
+        p_def.parent.mkdir(parents=True)
+        p_def.write_text(json.dumps({'type': 'user', 'uuid': 'u1', 'cwd': str(self.project), 'message': {'role': 'user', 'content': 'Claude 历史'}}) + '\n' +
                          json.dumps({'type': 'assistant', 'uuid': 'a1', 'message': {'content': [{'type': 'text', 'text': 'Claude 回答'}]}}) + '\n')
+        for root in [Path(S.PROJECTS_DIR), self.root / 'claude-custom/projects']:
+            p = root / 'encoded-project' / (sid_dup + '.jsonl')
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({'type': 'user', 'uuid': 'u2', 'cwd': str(self.project), 'message': {'role': 'user', 'content': '重复会话'}}) + '\n')
+        pc = self.root / 'claude-custom/projects/encoded-project' / (sid_custom + '.jsonl')
+        pc.write_text(json.dumps({'type': 'user', 'uuid': 'u3', 'cwd': str(self.project), 'message': {'role': 'user', 'content': '自定义目录历史'}}) + '\n')
         idx = S.Index()
-        self.assertEqual(len(idx.scan(True)), 1)
-        self.assertEqual(idx.sessions[0]['title'], 'Claude 历史')
+        self.assertEqual(len(idx.scan(True)), 3)
+        self.assertTrue(any(s['title'] == 'Claude 历史' for s in idx.sessions))
         with patch.object(S, 'INDEX', idx), patch.object(S, 'TRANSCRIPTS', {}):
             d = S.api_open({'sid': sid})
             self.assertEqual(d['cwd'], str(self.project))
             self.assertTrue(any(i.get('text') == 'Claude 回答' for i in d['items']))
-            self.assertEqual(S.claude_session_env(sid)['CLAUDE_CONFIG_DIR'], str(Path(idx.sessions[0]['path']).parents[2]))
+            # 默认目录（~/.claude）续接时不得设置 CLAUDE_CONFIG_DIR，保持原生读取 ~/.claude.json
+            self.assertNotIn('CLAUDE_CONFIG_DIR', S.claude_session_env(sid))
+            # 自定义目录历史照常设置 CLAUDE_CONFIG_DIR
+            self.assertEqual(S.claude_session_env(sid_custom)['CLAUDE_CONFIG_DIR'], str(self.root / 'claude-custom'))
         self.assertIsNotNone(S.find_transcript(sid))
 
     def test_search_native_history(self):

@@ -787,8 +787,14 @@ def claude_session_env(sid):
     env = dict(LOGIN_ENV)
     info = INDEX.get(sid) if sid else None
     if info and info.get('path'):
-        # 续接历史时使用记录所属的配置目录，避免自定义目录与默认目录混用。
-        env['CLAUDE_CONFIG_DIR'] = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+        # 只有真正来自自定义配置目录的历史才设置 CLAUDE_CONFIG_DIR；
+        # 默认目录（~/.claude）下不能显式设 CLAUDE_CONFIG_DIR，否则 Claude Code 会改读
+        # ~/.claude/.claude.json 而不是原生的 ~/.claude.json，导致重新引导并生成新设备 ID。
+        cfg_dir = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+        if os.path.realpath(cfg_dir) == os.path.realpath(os.path.dirname(PROJECTS_DIR)):
+            env.pop('CLAUDE_CONFIG_DIR', None)
+        else:
+            env['CLAUDE_CONFIG_DIR'] = cfg_dir
     return env
 
 
@@ -1270,9 +1276,26 @@ def parse_dialog(lines):
         if l.lstrip().startswith('❯'):
             cur = i
     if cur is None:
-        return None
+        # Claude Code 首次引导等“Press Enter to continue”单步确认屏（没有 ❯ 选项）
+        pi = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r'^Press Enter to continue\b', lines[i].strip(), re.I)), None)
+        if pi is None:
+            return None
+        text = [lines[i].strip() for i in range(0, pi) if lines[i].strip()][-12:]
+        if not text:
+            return None
+        did = hashlib.sha1(('continue\n' + '\n'.join(text[-3:])).encode('utf-8')).hexdigest()[:12]
+        return {'text': '\n'.join(text), 'options': [{'label': '继续（Enter）', 'desc': ''}], 'cur': 0,
+                'hint': lines[pi].strip(), 'kind': 'generic', 'id': did, 'ask_first': False}
     l = lines[cur]
     col = len(l) - len(l.lstrip()) + 2
+    # 选中项或相邻项带勾选/圆点标记（如“❯ ✔ Auto (match terminal)”）时，未标记项缩进多两格以对齐文字
+    marks = ('✔', '✓', '●', '◉', '○')
+    has_mark = lambda s: len(s) > col + 1 and s[col] in marks and s[col + 1] == ' '
+    checked = has_mark(l) or (
+        len(l) > col + 2 and l[col:col + 2] == '  ' and l[col + 2] != ' '
+        and any(has_mark(lines[j]) for j in range(max(0, cur - 10), min(len(lines), cur + 10)))
+    )
+    tcol = col + 2 if checked else col
 
     def kind(i):
         s = lines[i]
@@ -1280,9 +1303,11 @@ def parse_dialog(lines):
             return 'blank'
         if s[:col].strip() not in ('', '❯'):
             return 'other'
-        if len(s) > col and s[col] != ' ':
+        if checked and s[col:tcol].strip() not in ('', *marks):
+            return 'other'
+        if len(s) > tcol and s[tcol] != ' ':
             return 'opt'
-        if len(s) > col and s[:col + 1].strip() == '':
+        if len(s) > tcol and s[:tcol + 1].strip() == '':
             return 'cont'
         return 'other'
 
@@ -1310,7 +1335,7 @@ def parse_dialog(lines):
     first, last = (idx[0], idx[-1]) if idx else (cur, cur)
     after = [lines[i].strip() for i in range(last + 1, len(lines)) if lines[i].strip()]
     numbered = all(re.match(r'^\d+\.', o['label']) for o in opts)
-    if not numbered and not any(w in ' '.join(after) for w in HINT_WORDS):
+    if not numbered and not checked and not any(w in ' '.join(after) for w in HINT_WORDS):
         return None
     text = [lines[i].strip() for i in range(0, first) if lines[i].strip()][-12:]
     joined = '\n'.join(text) + '\n' + '\n'.join(o['label'] for o in opts)

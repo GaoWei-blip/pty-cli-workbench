@@ -29,9 +29,10 @@ def check(cond, msg):
 
 class FakeCli:
     """只模拟 CLI 的输入框：粘贴、Ctrl+U（清当前行）、退格、回车（提交并清空）。"""
-    def __init__(self, text='', sent=()):
+    def __init__(self, text='', sent=(), eat_enters=0):
         self.text, self.sent, self.keys, self.submitted = text, list(sent), 0, []
         self.queue, self.state, self.sending, self.sid = [], {'busy': False}, False, 'test-sid'
+        self.eat_enters, self.enters = eat_enters, 0
 
     def screen_lines(self):
         body = (self.text or HINT).split('\n')
@@ -46,6 +47,10 @@ class FakeCli:
         if b == b'\x7f':
             self.text = self.text[:-1]
         elif b == b'\r':
+            self.enters += 1
+            if self.eat_enters > 0:
+                self.eat_enters -= 1
+                return
             self.submitted.append(self.text)
             self.text = ''
         else:
@@ -103,6 +108,29 @@ def main():
     multi = '第一行说明\n第二行补充\n第三行'
     c = FakeCli(text=multi, sent=[S.squash(multi)])
     check(c.clear_leftover() is True and c.text == '', f'多行的旧消息清干净（剩下 {c.text!r}）')
+
+    # @文件路径结尾：粘贴末尾补空格避免触发 @ 补全，且即使第一次回车被弹窗吃掉也能自动补回车提交
+    at_msg = '@/Users/gw70899/Downloads/失败请求.json'
+    c = FakeCli(eat_enters=1)
+    c.queue.append((at_msg, [], False))
+    c._flush()
+    for _ in range(100):
+        if not c.sending:
+            break
+        time.sleep(0.05)
+    check(c.submitted == [at_msg + ' '] and c.enters == 2,
+          f'@路径末尾补空格且回车被吃时自动补按提交（发出 {c.submitted!r}，回车 {c.enters} 次）')
+
+    # 单字母短消息（T）正常提交后，不会被灰色提示（Try "fix lint errors"）误判而多按回车
+    c = FakeCli()
+    c.queue.append(('T', [], False))
+    c._flush()
+    for _ in range(100):
+        if not c.sending:
+            break
+        time.sleep(0.05)
+    check(c.submitted == ['T'] and c.enters == 1,
+          f'短消息 T 正常提交后不多按回车（发出 {c.submitted!r}，回车 {c.enters} 次）')
 
 
 if __name__ == '__main__':

@@ -406,23 +406,31 @@ class PConv:
         self.last_usage = row
         if reason == 'interrupted':
             self.add({'k': 'note', 'text': '已中断'})  # 和 Claude 一样：结束行显示“已中断”（server 重启导致的也是，免得显示成“已完成”）
-        self.turn = None
-        self.busy, self.since, self.live, self.spin = False, 0.0, '', ''
+        stopped = reason == 'interrupted' and why == 'user'
+        next_turn = None
+        do_unsent = False
+        with self.lock:
+            self.turn = None
+            self.busy, self.since, self.live, self.spin = False, 0.0, '', ''
+            if self.queue and reason != 'error' and not stopped:
+                kw = {}
+                if a and a.caps(self).get('mergeQueue') and len(self.queue) > 1:
+                    q, self.queue = list(self.queue), []  # 12-01：Antigravity 一条一轮开销大，排队的几条合成一条发（和 agy 自己的做法一致）
+                    text, images = merge_queue(q)
+                    kw['merged'] = len(q)
+                else:
+                    text, images = self.queue.pop(0)
+                self.claim()  # 原子占住下一轮，避免 busy=False 窗口期被并发 api_send 撞车
+                next_turn = (text, images, kw)
+            elif self.queue:
+                do_unsent = True
         if reason != 'interrupted' or why != 'shutdown':
             NS['mark_done'](self.sid)  # 沿用未读：一轮结束的时间
         self.push_state(sessions=True)
-        stopped = reason == 'interrupted' and why == 'user'
-        if self.queue and reason != 'error' and not stopped:
-            kw = {}
-            if a and a.caps(self).get('mergeQueue') and len(self.queue) > 1:
-                q, self.queue = list(self.queue), []  # 12-01：Antigravity 一条一轮开销大，排队的几条合成一条发（和 agy 自己的做法一致）
-                text, images = merge_queue(q)
-                kw['merged'] = len(q)
-            else:
-                text, images = self.queue.pop(0)
-            self.claim()  # 先占住，免得这时用户发的消息另开一轮
+        if next_turn:
+            text, images, kw = next_turn
             threading.Thread(target=start_turn, args=(self, text, images), kwargs=kw, daemon=True).start()
-        elif self.queue:
+        elif do_unsent:
             self.unsent(stopped)
 
     def unsent(self, stopped=False):
@@ -630,6 +638,8 @@ def payload(c, b=None):
     hid = max(0, len(items) - NS['window_lim'](items, b))
     toc, chg = NS['hidden_index'](items[:hid])
     a = ADAPTERS.get(c.prov)
+    with c.lock:
+        queued = [{'text': t, 'imgs': list(ims)} for t, ims in c.queue]
     return {'sid': c.sid, 'cwd': c.cwd, 'title': c.title(), 'items': items[hid:], 'hidden': hid, 'toc': toc, 'chg': chg,
             'runner': c.public_state(), 'model': (a.cur_model(c) if a else '') or None,
             'recent': bool(isinstance(c, LocalCodex) and not os.path.exists(c.path) and c.history_sig
@@ -637,7 +647,7 @@ def payload(c, b=None):
             'opts': c.opts(), 'perms': [e['req'] for e in list(NS['PERMS'].values()) if e['req'].get('sid') == c.sid],
             'open': False, 'mtime': c.mtime, 'exit': None, 'interrupted': NS['MARKS']['interrupted'].get(c.sid),
             'compacts': [], 'prov': c.prov, 'provLabel': LABEL.get(c.prov, c.prov), 'native': c.meta.get('native') or '',
-            'pvCmds': c.cmds, 'pvCaps': a.caps(c) if a else {}}
+            'pvCmds': c.cmds, 'pvCaps': a.caps(c) if a else {}, 'queued': queued}
 
 
 def api_prov_new(b):
@@ -695,12 +705,17 @@ def api_send(b):
     if images and not a.caps(c).get('image', False):
         raise ValueError(LABEL[c.prov] + ' 这边不支持发送图片')
     NS['clear_interrupted'](c.sid)
-    if c.busy or c.queue:
-        c.queue.append((text, images))
+    with c.lock:
+        if c.busy or c.queue:
+            c.queue.append((text, images))
+            queued = True
+        else:
+            c.claim()  # 先占住，免得连点两次开出两轮（begin_turn 里正式开始）；停止标记在这里重置
+            queued = False
+    if queued:
         c.push_state()
         now = bool(a.send_now(c)) if b.get('now') else False  # 12-02：now＝已插进当前回复；没插进去的界面留“排队中”
         return {'ok': True, 'queued': True, 'now': now}
-    c.claim()  # 先占住，免得连点两次开出两轮（begin_turn 里正式开始）；停止标记在这里重置
     threading.Thread(target=start_turn, args=(c, text, images), daemon=True).start()
     return {'ok': True}
 
@@ -725,8 +740,9 @@ def api_send_now(b):
 
 def api_unqueue(b):
     c = get(b.get('sid') or '')
-    n = len(c.queue)
-    c.queue.clear()
+    with c.lock:
+        n = len(c.queue)
+        c.queue.clear()
     c.push_state()
     return {'ok': True, 'n': n}
 

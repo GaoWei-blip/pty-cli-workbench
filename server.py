@@ -1270,6 +1270,34 @@ def live_text(lines, top, cols=None):
     return s[-6000:]
 
 
+def queued_on_screen(lines):
+    """提取 Claude CLI 终端屏幕上排队中的消息（位于“ctrl+x ctrl+s to send now”上方紧挨着的 ❯ 块）。"""
+    h = next((i for i in range(len(lines) - 1, -1, -1) if 'ctrl+x ctrl+s to send now' in lines[i]), None)
+    if h is None:
+        return []
+    blocks, cur = [], []
+    for k in range(h - 1, max(-1, h - 60), -1):
+        l = lines[k]
+        if l.startswith('❯'):
+            txt = l[1:].strip()
+            if cur:
+                txt = '\n'.join([txt] + list(reversed(cur))).strip()
+                cur = []
+            if txt:
+                blocks.append(txt)
+        elif l.startswith('  ') and not l.strip().startswith('⎿'):
+            s = l.strip()
+            if s:
+                cur.append(s)
+        elif not l.strip():
+            if blocks:
+                break
+        else:
+            break
+    blocks.reverse()
+    return blocks
+
+
 def parse_dialog(lines):
     cur = None
     for i, l in enumerate(lines):
@@ -1734,6 +1762,7 @@ class Runner:
                       'mode': '', 'effort': '', 'dialog': None}
         self.queue, self.sending, self.dirty, self.last_an, self.emitted = [], False, False, 0, None
         self.sent = []  # 12-03：最近送进 CLI 的几条消息（去空白），认出被中断后 CLI 退回输入框的旧消息
+        self.sent_q = []  # 排队送进 CLI 的完整消息（供切对话/刷新后恢复气泡，不被截断）
         self.restart_when_idle = False
         self.prewarm = self.unattended = False
         # 一轮回复从提交（UserPromptSubmit 钩子）到结束（Stop 钩子）算忙碌：CLI 出正文时会把状态行藏起来，不能只看状态行
@@ -2141,7 +2170,10 @@ class Runner:
     def _flush(self):
         self.sending = True
         text, images, now = self.queue.pop(0)
-        now = now and self.state.get('busy')
+        busy = bool(self.state.get('busy'))
+        now = now and busy
+        if busy and not now:
+            self.sent_q = (self.sent_q + [{'text': text, 'imgs': list(images)}])[-20:]
 
         def run():
             try:
@@ -2151,12 +2183,30 @@ class Runner:
                     self.write(paste_bytes(p))
                     time.sleep(0.6)
                 data = safe_input(text)
+                sent_key = ''
                 if data:
-                    self.write(paste_bytes(data))
-                    self.sent = (self.sent + [squash(data)])[-8:]
-                    time.sleep(0.3 + min(len(data), 40000) / 40000)
+                    # 文本以 @路径 结尾时（api_send 的 strip() 会去掉末尾空格），末尾补一个空格避免触发
+                    # Claude CLI 的 @ 文件补全弹窗，防止第一次回车被补全框吃掉或路径被错误替换
+                    paste_text = data + ' ' if re.search(r'(?:^|\s)@\S+$', data) and not data.startswith('/') else data
+                    self.write(paste_bytes(paste_text))
+                    sent_key = squash(data)
+                    self.sent = (self.sent + [sent_key])[-8:]
+                    time.sleep(0.3 + min(len(paste_text), 40000) / 40000)
                 self.write(b'\r')
                 time.sleep(0.4)
+                # 兜底：若刚粘贴的消息仍留在 CLI 输入框里（如被 @ 或 / 补全弹窗吃掉了一次回车），补按回车提交
+                if sent_key:
+                    for _ in range(2):
+                        left = squash(input_box_text(self.screen_lines()))
+                        still_in_box = bool(left) and (
+                            left == sent_key
+                            or (len(sent_key) >= 4 and left.startswith(sent_key[:20]))
+                            or (len(sent_key) >= 12 and len(left) >= 12 and sent_key.startswith(left[:20]))
+                        )
+                        if not still_in_box:
+                            break
+                        self.write(b'\r')
+                        time.sleep(0.4)
                 if now:  # 回复进行中要求立即发送：CLI 自带的 ctrl+x ctrl+s，不等下一步
                     time.sleep(0.4)
                     self.key('send-now')
@@ -2164,6 +2214,32 @@ class Runner:
                 self.sending = False
                 self.analyze(force=True)
         threading.Thread(target=run, daemon=True).start()
+
+    def queued_items(self):
+        """返回当前排队中的消息列表（CLI 屏幕上排队的 + 还在本地队列里的），用于切换对话或刷新后恢复“排队中”气泡。"""
+        out = []
+        screen_qs = queued_on_screen(self.screen_lines()) if self.have_screen else []
+        pool = list(self.sent_q)
+        used = []
+        for sq in screen_qs:
+            key = squash(sq.rstrip('…').rstrip('.'))
+            hit = None
+            for i, cand in enumerate(pool):
+                if i in used:
+                    continue
+                ck = squash(cand.get('text') or '')
+                if key and ck and (ck.startswith(key[:24]) or key.startswith(ck[:24])):
+                    hit = cand
+                    used.append(i)
+                    break
+            out.append({'text': hit['text'], 'imgs': list(hit.get('imgs') or [])} if hit else {'text': sq, 'imgs': []})
+        with self.qlock:
+            local = list(self.queue)
+        for text, images, _ in local:
+            out.append({'text': text, 'imgs': list(images)})
+        if not screen_qs and not local and not self.sending and not self.state.get('busy'):
+            self.sent_q.clear()
+        return out
 
     def clear_leftover(self):
         """12-03：回复还没出字就被中断（停止按钮、Esc）时，CLI 会把刚发的消息退回它的输入框；
@@ -3659,7 +3735,8 @@ def api_open(b):
             'mtime': os.path.getmtime(t.path) if t.path and os.path.exists(t.path) else 0,
             'exit': None if (r and r.state['alive']) else EXITS.get(sid),
             'interrupted': MARKS['interrupted'].get(sid),  # 第十三轮 E：上次回复被中断
-            'compacts': compacts_of(sid)}  # 修复线：落盘的压缩摘要
+            'compacts': compacts_of(sid),  # 修复线：落盘的压缩摘要
+            'queued': r.queued_items() if (r and r.state.get('alive')) else []}
 
 
 def api_page(b):
@@ -3786,6 +3863,7 @@ def api_unqueue(b):
         local = [q for q in r.queue]
         r.queue.clear()
     if local and len(local) >= len(want):
+        r.sent_q.clear()
         return {'ok': True}  # 还没送进 CLI，直接从本地队列拿掉
     r.key('up')
     got = ''
@@ -3808,7 +3886,10 @@ def api_unqueue(b):
         time.sleep(0.05)
         if not input_box_text(r.screen_lines()):
             break
-    return {'ok': not input_box_text(r.screen_lines())}
+    ok = not input_box_text(r.screen_lines())
+    if ok:
+        r.sent_q.clear()
+    return {'ok': ok}
 
 
 def api_control(b):

@@ -1021,6 +1021,11 @@ function load(d, anchor) {
   feed.innerHTML = '';
   olderNote();
   for (const it of d.items) addItem(it, true);
+  for (const q of d.queued || []) {
+    const atts = (q.imgs || []).map(p => ({name: String(p).split('/').pop(), url: fileUrl(p), path: p}));
+    const pu = makePending(q.text || '', atts, true);
+    S.pendings.push(pu); feed.appendChild(pu);
+  }
   for (const ev of S.buffer) applyItems(ev);
   S.buffer = [];
   document.body.classList.remove('nosess');
@@ -1580,6 +1585,14 @@ async function unqueue() {
     S.atts = [...atts, ...S.atts]; renderAtts(); autosize(); input.focus();
   } catch (e) { toast(e.message); }
 }
+function makePending(text, atts, queued) {
+  const pu = document.createElement('div');
+  pu.className = 'user pending';
+  pu.innerHTML = `<div class="utext">${esc((text || '').trim())}</div>` + thumbs((atts || []).map(a => a.url));
+  pu._text = (text || '').trim(); pu._atts = atts || [];
+  if (queued) queueBar(pu);
+  return pu;
+}
 async function send(now, direct) {
   askNotifyPermission();
   if (!S.cur) { if (window.CWB && CWB.homeSend) CWB.homeSend(now, direct); return; }  // 第十四轮 H：首页发送先新建对话（ux-h.js）
@@ -1604,12 +1617,8 @@ async function send(now, direct) {
   }
   if (fromInput) { input.value = ''; S.atts = []; renderAtts(); autosize(); store.set('draft.' + S.cur, null); S.hist = -1; }
   S.liveTxt = ''; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; }
-  const pu = document.createElement('div');
   const queued = (busy || S.pendings.length) && !now;
-  pu.className = 'user pending';
-  pu.innerHTML = `<div class="utext">${esc(text.trim())}</div>` + thumbs(atts.map(a => a.url));
-  pu._text = text.trim(); pu._atts = atts;
-  if (queued) queueBar(pu);
+  const pu = makePending(text, atts, queued);
   S.pendings.push(pu); $('#feed').appendChild(pu); toBottom();
   try {
     const r = await api('send', {sid: S.cur, text, images: atts.map(a => a.path), now: !!(now && busy)});

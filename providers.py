@@ -494,6 +494,53 @@ class LocalCodex(PConv):
             super().write(row)
 
 
+def recover_active_writer_copy(path):
+    """恢复旧版本留下的“active writer 冻结副本”；返回 True 表示已备份并可重新导入原历史。
+
+    只接受非常窄的形状：有原生 history_source，所有本地轮都以 active writer 失败，本地条目只有未发送的
+    用户消息和错误提示。只要有过成功回复、工具、普通文本或其他错误，就保留副本，绝不当成可丢弃数据。"""
+    try:
+        with open(path, encoding='utf-8') as f:
+            first = json.loads(f.readline())
+            if first.get('t') != 'meta' or first.get('prov') != 'codex' or not first.get('native') \
+                    or not first.get('history_source') or not os.path.isfile(first['history_source']):
+                return False
+            failed, open_turn = 0, False
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    return False
+                typ = row.get('t')
+                if typ == 'turn_start':
+                    if open_turn:
+                        return False
+                    open_turn = True
+                elif typ == 'turn_end':
+                    err = row.get('error') or {}
+                    if not open_turn or row.get('status') != 'failed' or not active_writer_failure(str(err.get('text') or '')):
+                        return False
+                    failed += 1
+                    open_turn = False
+                elif typ == 'new':
+                    it = row.get('it') or {}
+                    if str(it.get('id') or '').startswith('p') and it.get('k') not in ('user', 'error'):
+                        return False
+            if not failed or open_turn:
+                return False
+        backup = path + '.active-writer-backup'
+        n = 1
+        while os.path.exists(backup):
+            backup = path + f'.active-writer-backup-{n}'
+            n += 1
+        os.replace(path, backup)
+        log('已备份 active writer 冻结副本，重新接入 Codex 原历史', os.path.basename(path), os.path.basename(backup))
+        return True
+    except (OSError, ValueError, TypeError) as e:
+        log('检查 Codex 冻结副本失败', os.path.basename(path), repr(e))
+        return False
+
+
 HISTORY_INDEX = None
 
 
@@ -547,6 +594,8 @@ def scan():
         sid = n[:-6]
         if not SID_RE.match(sid) or sid in CONVS:
             continue
+        if recover_active_writer_copy(os.path.join(CONV_DIR, n)):
+            continue  # projects → sync_history 会用同一个原生 ID 重新导入，sid 不变
         c = PConv(sid, '', '')
         try:
             open_turn = c.peek()  # 复核修复 7：只读对话信息，条目打开时再读
@@ -573,11 +622,54 @@ def merge_queue(q):
     return '\n\n'.join(t for t, _ in q if t), [p for _, ims in q for p in ims]
 
 
+def active_writer_failure(e):
+    """Codex Desktop 正持有这个线程：消息没有发出，不能把导入的只读历史冻结成本地副本。"""
+    return getattr(e, 'reason', '') == 'active_writer' or 'already has an active writer' in str(e).lower()
+
+
+def rollback_active_writer_turn(c, tr, text, images, error):
+    """撤销 imported Codex 历史的一次未发送尝试。
+
+    begin_turn 为了立即显示消息会先创建本地副本；若 resume / turn/start 因 active writer 失败，
+    原生线程仍在别的客户端继续写。这里先确认原记录还能完整读出，再删掉本次生成的副本、恢复原记录视图，
+    并把本次及排队消息退回输入框。已经成功发过的本地副本绝不走这里。"""
+    try:
+        from local_history import CodexTranscript
+        sig = c.source_signature()
+        items = CodexTranscript(c.meta['history_source']).read(c.zstd)
+    except (OSError, ValueError) as e:
+        log('恢复 Codex 本机历史失败', c.sid[:8], repr(e))
+        return False
+    with c.lock:
+        if c.turn is not tr:
+            return False
+        try:
+            os.remove(c.path)  # 只删 start_turn 本次新建的副本；原生 rollout 不动
+        except OSError as e:
+            log('撤销 Codex 工作台副本失败', c.sid[:8], repr(e))
+            return False
+        queued = [(text, images)] + list(c.queue)
+        c.queue = []
+        c.items, c.byid, c.n = items, {it['id']: it for it in items}, 0
+        c.history_sig, c.loaded, c.persisted = sig, True, True
+        c.mtime = sig[2] / 1_000_000_000
+        c.turn = None
+        c.busy, c.since, c.live, c.spin = False, 0.0, '', ''
+        c.lp = ('', 0, 0.0)
+        c.err = str(error)
+    c.push_state(sessions=True)
+    emit({'type': 'reset', 'sid': c.sid})
+    emit({'type': 'pv-unsent', 'sid': c.sid, 'texts': [t for t, _ in queued if t],
+          'images': [p for _, ims in queued for p in ims], 'error': str(error)})
+    return True
+
+
 def start_turn(c, text, images, wake=None, merged=1):
     """开一轮：先把用户消息写进时间线（界面立刻看到），再确保对话已在提供方进程里打开，最后发出。
     第十七轮 M：wake 不为空时是交回子任务结果，时间线上画成系统行（见 PConv.begin_turn）。"""
     a = ADAPTERS[c.prov]
     c.ensure_loaded()
+    fresh_import = isinstance(c, LocalCodex) and not os.path.exists(c.path)
     c.begin_turn(text, images, wake=wake, merged=merged)
     tr = c.turn
     if not c.attached:
@@ -589,6 +681,11 @@ def start_turn(c, text, images, wake=None, merged=1):
         c.err = str(e)
         log('打开对话失败', c.sid[:8], repr(e))
         if c.turn is tr:
+            if fresh_import and active_writer_failure(e):
+                if rollback_active_writer_turn(c, tr, text, images, e):
+                    return
+                if c.turn is not tr:
+                    return
             c.add({'k': 'error', 'text': str(e), 'etype': '启动失败'})
             c.end_turn('error', error_type='start_failed', error_msg=str(e))
         return
@@ -605,6 +702,11 @@ def start_turn(c, text, images, wake=None, merged=1):
     except Exception as e:
         log('发消息失败', c.sid[:8], repr(e))
         if c.turn is tr:
+            if fresh_import and active_writer_failure(e):
+                if rollback_active_writer_turn(c, tr, text, images, e):
+                    return
+                if c.turn is not tr:
+                    return
             c.add({'k': 'error', 'text': '发送失败：' + str(e), 'etype': '接口出错'})
             c.end_turn('error', error_type='send_failed', error_msg=str(e))
 

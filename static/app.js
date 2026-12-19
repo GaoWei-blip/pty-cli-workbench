@@ -38,7 +38,7 @@ const S = {
   cur: null, loading: null, buffer: [], cwd: '', title: '', model: null,
   byId: new Map(), tl: null, runner: null, perms: new Map(), opts: {}, recent: false, attsBy: {}, userUp: false,
   expanded: new Set(store.get('expanded', [])), showArch: store.get('showArch', false),
-  filter: '', hits: [], status: '', modalKey: null, pendings: [], atts: [], busyMap: {},
+  filter: '', hits: [], status: '', modalKey: null, pendings: [], atts: [], busyMap: {}, turnMap: {},
   hist: -1, pop: null, phrases: store.get('phrases', DEFAULT_PHRASES),
 };
 
@@ -1764,8 +1764,10 @@ function applyItems(ev) {
   if (stick) toBottom(); else updateJump();
 }
 function setSideFlags(sid, st) {
-  const busy = !!(st.alive && st.busy);
-  if (S.busyMap[sid] && !busy && !document.hasFocus()) notifyLocal(sessTitle(sid), '回复完成', sid);
+  const busy = !!(st.alive && st.busy), turn = !!st.turn;
+  /* busy 会随终端画面、授权弹窗短暂消失；只有钩子记录的整轮结束才算回复完成 */
+  if (S.turnMap[sid] && !turn && !document.hasFocus()) notifyLocal(sessTitle(sid), '回复完成', sid);
+  S.turnMap[sid] = turn;
   S.busyMap[sid] = busy;
   const s = findSession(sid);
   if (!s) { refreshSide(); return; }
@@ -1796,6 +1798,7 @@ function handle(ev) {
     case 'rekey':
       /* /clear 换了会话 ID：后台已迁到新 ID，界面跟着切过去（旧对话留在列表里） */
       if (S.busyMap[ev.old] != null) { S.busyMap[ev.new] = S.busyMap[ev.old]; delete S.busyMap[ev.old]; }
+      if (S.turnMap[ev.old] != null) { S.turnMap[ev.new] = S.turnMap[ev.old]; delete S.turnMap[ev.old]; }
       if (S.cur === ev.old || S.loading === ev.old) {
         store.set('draft.' + ev.new, input.value.trim() ? input.value : null); S.attsBy[ev.new] = S.atts;
         openSession(ev.new).then(() => { if (S.cur === ev.new) { store.set('draft.' + ev.old, null); delete S.attsBy[ev.old]; } });

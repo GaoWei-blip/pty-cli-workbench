@@ -76,6 +76,21 @@ async function framePanelText() {
   return '';
 }
 
+async function checkLayout(width, height, minFrameHeight) {
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  const layout = await evaluate(`(() => {
+    const body = document.querySelector('.sj-body'), frame = document.querySelector('.sj-ai-frame iframe');
+    const panel = document.querySelector('.sj-panel').getBoundingClientRect(), box = frame.getBoundingClientRect();
+    return {height: box.height, clipped: box.bottom > panel.bottom || box.right > panel.right,
+      outerScroll: body.scrollHeight > body.clientHeight + 1 || body.scrollWidth > body.clientWidth + 1};
+  })()`);
+  if (layout.height < minFrameHeight || layout.clipped || layout.outerScroll) {
+    throw new Error(`AI-HUB 可视区域不足或出现嵌套滚动 ${width}×${height}：${JSON.stringify(layout)}`);
+  }
+  return layout;
+}
+
 try {
   let port = 0;
   let stderr = '';
@@ -118,15 +133,30 @@ try {
   for (let i = 0; i < 40 && panel.length < 100; i++) { panel = await framePanelText(); await sleep(250); }
   if (panel.length < 100) throw new Error('iframe 内没有读到完整面板内容');
   if (panel.includes('本项目需要具备') || panel.includes('ModelGo')) throw new Error('提示卡或推广条仍在面板中');
+  const layout = await checkLayout(1280, 860, 600);
+  if (await evaluate('document.querySelector(".sj-ai-info").open')) throw new Error('宿主详情应默认收起');
+  await evaluate('document.querySelector(".sj-ai-info summary").click(); true');
+  await checkLayout(1280, 860, 400);
+  if (!await evaluate('document.querySelector(".sj-ai-info").open')) throw new Error('宿主详情无法展开');
+  await evaluate('document.querySelector(".sj-ai-info summary").click(); true');
+  await checkLayout(900, 600, 350);
+  await checkLayout(1280, 520, 300);
+  await checkLayout(600, 480, 220);
+  await checkLayout(1280, 860, 600);
   const screenshot = await send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync('/tmp/cwb-ai-hub-settings.png', Buffer.from(screenshot.data, 'base64'));
+
+  await evaluate('CWB.openSettings("general"); true');
+  if (await evaluate('document.querySelector(".sj-panel").getBoundingClientRect().height') !== 640) {
+    throw new Error('AI-HUB 扩展布局不应影响其他设置分区');
+  }
 
   // Simulate the remote marker in the disposable browser: no iframe is allowed.
   await evaluate('CWB.closeSettings(); window.CWB_R = {remote: true}; CWB.openSettings("aiHub"); true');
   await waitFor(`document.querySelector('.sj-body').innerText.includes('127.0.0.1')`);
   const remote = await evaluate(`({iframe: !!document.querySelector('.sj-ai-frame iframe'), text: document.querySelector('.sj-body').innerText})`);
   if (remote.iframe || !remote.text.includes('电脑上的工作台')) throw new Error('远程模式仍会创建本机 iframe');
-  console.log(JSON.stringify({ local, panelTextLength: panel.length, remoteIframe: remote.iframe, screenshot: '/tmp/cwb-ai-hub-settings.png' }, null, 2));
+  console.log(JSON.stringify({ local, layout, panelTextLength: panel.length, remoteIframe: remote.iframe, screenshot: '/tmp/cwb-ai-hub-settings.png' }, null, 2));
 } finally {
   try { if (ws) ws.close(); } catch {}
   browser.kill('SIGTERM');

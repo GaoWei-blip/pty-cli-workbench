@@ -1122,6 +1122,7 @@ def clean_spin(t):
     m = SPIN_TAIL_RE.match(t)
     return m.group(1) if m else t
 HINT_WORDS = ('Enter to confirm', 'Esc to cancel', 'to select', 'to navigate', 'Esc to', 'Enter to')
+THEME_ONBOARDING = 'Choose the text style that looks best with your terminal'
 # 11-25 选择题连点：终端弹窗点完一项后 CLI 要过一会儿才翻页，期间同一个弹窗会再报给界面、出现在鼠标下面；
 # 授权卡交了之后 CLI 也要过一会儿才收起终端里的同一个提问。这段时间内不报这些旧画面。
 DIALOG_HOLD = 1.5
@@ -1310,18 +1311,25 @@ def parse_dialog(lines):
     first, last = (idx[0], idx[-1]) if idx else (cur, cur)
     after = [lines[i].strip() for i in range(last + 1, len(lines)) if lines[i].strip()]
     numbered = all(re.match(r'^\d+\.', o['label']) for o in opts)
-    if not numbered and not any(w in ' '.join(after) for w in HINT_WORDS):
-        return None
     text = [lines[i].strip() for i in range(0, first) if lines[i].strip()][-12:]
     joined = '\n'.join(text) + '\n' + '\n'.join(o['label'] for o in opts)
+    theme = THEME_ONBOARDING in joined
+    if not numbered and not theme and not any(w in ' '.join(after) for w in HINT_WORDS):
+        return None
     # 11-25：弹窗身份＝选项上方最近三行（选择题是页签行和题目）＋选项文字，不含光标位置。界面点选时带回来，
     # 后台只在屏幕上还是这个弹窗时才按键，免得点击落到已经翻到的下一题上
     tab = next((l for l in reversed(text) if '☐' in l or '☒' in l), '')  # 选择题的页签行（题干折行时可能不在最后三行里）
     did = hashlib.sha1((tab + '\n' + '\n'.join(text[-3:]) + '\n' + '\n'.join(o['label'] for o in opts)).encode('utf-8')).hexdigest()[:12]
     ask = any(ASK_OPT_RE.match(o['label']) for o in opts)  # AskUserQuestion 的提问（最后有“Type something.”）
     return {'text': '\n'.join(text), 'options': opts, 'cur': curo, 'hint': ' · '.join(after[:2]),
-            'kind': 'trust' if 'trust this folder' in joined else 'generic', 'id': did,
+            'kind': 'theme' if theme else ('trust' if 'trust this folder' in joined else 'generic'), 'id': did,
             'ask_first': ask and '☒' not in tab}  # 第一题（页签里还没有答过的题）
+
+
+def security_onboarding(lines):
+    """CLI 首次启动的安全说明：没有选项，只有 Press Enter to continue。"""
+    text = '\n'.join(lines)
+    return 'Security notes:' in text and 'Press Enter to continue' in text
 
 
 # ---------------------------------------------------------------- 第十三轮 E：未读、中断标记、钩子事件文件
@@ -2081,9 +2089,20 @@ class Runner:
             STATUS['text'] = st['status']
             BUS.emit({'type': 'status', 'text': st['status']})
         pub = self.public_state()
-        if self.unattended and st['dialog'] and not st['ready']:
-            self.key('esc')
         dl = st['dialog']
+        if self.unattended and st['dialog'] and not st['ready'] and (dl or {}).get('kind') != 'theme':
+            self.key('esc')
+        if dl and dl.get('kind') == 'theme' and time.time() - getattr(self, 'theme_auto_at', 0) > 3:
+            # 新版 CLI 的首次启动页没有通用弹窗提示；选默认的 Auto，让新建和续接都能到输入框
+            self.theme_auto_at = time.time()
+            idx = next((i for i, o in enumerate(dl['options']) if re.search(r'\bAuto\b', o['label'], re.I)), dl['cur'])
+            threading.Thread(target=self.choose, args=(idx,), daemon=True).start()
+            log('自动确认 CLI 默认终端主题', self.sid[:8])
+        elif not st['ready'] and security_onboarding(lines) and time.time() - getattr(self, 'security_auto_at', 0) > 1:
+            self.security_auto_at = time.time()
+            self.key('enter')
+            self.recheck(DIALOG_HOLD)
+            log('自动确认 CLI 安全说明', self.sid[:8])
         if (dl and dl.get('kind') == 'trust' and not st['ready'] and trust_carried(self.cwd)
                 and time.time() - getattr(self, 'trust_auto_at', 0) > 3):
             # 11-11：改名前已信任的项目，改名后第一次弹信任框时替用户点“信任”（还是同一个文件夹，只是换了名字）

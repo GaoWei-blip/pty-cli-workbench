@@ -162,6 +162,10 @@ class CodexAdapter(core.Adapter):
             else:
                 res = rpc.request('thread/start', params, 90)
         except self.core.RpcError as e:
+            if tid and 'already has an active writer' in e.message.lower():
+                err = ValueError('Codex Desktop 正在使用这个对话，这条消息没有发出，已退回输入框。等那边完成后再试；这里会继续同步新消息。')
+                err.reason = 'active_writer'
+                raise err from e
             if tid:
                 raise ValueError(f'Codex 续接不上这个对话（{e.message}）。原来的记录可能已被 Codex 删除，可以新开一个对话。')
             raise ValueError('Codex 新建对话失败：' + e.message)

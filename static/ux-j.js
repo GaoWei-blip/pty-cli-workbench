@@ -78,13 +78,13 @@ function sysNotify(title, text, sid) {
     n.onclick = () => { window.focus(); if (sid && sid !== S.cur) C.openSession(sid); n.close(); };
   } catch {}
 }
-/* “总是”：窗口在前台时 app.js 不发，这里补发（钩子在 setSideFlags 之前跑，S.busyMap 里还是上一次的状态） */
+/* “总是”：窗口在前台时 app.js 不发，这里补发（钩子在 setSideFlags 之前跑，S.turnMap 里还是上一次的回合状态） */
 chain('onEvent', ev => {
   if (pref('notify', 'bg') !== 'always' || !document.hasFocus()) return;
   const title = sid => (C.sessTitle ? C.sessTitle(sid) : '') || 'Claude 工作台';
   if (ev.type === 'runner' && ev.sid) {
     const st = ev.state || {};
-    if (S.busyMap[ev.sid] && !(st.alive && st.busy)) sysNotify(title(ev.sid), '回复完成', ev.sid);
+    if (S.turnMap[ev.sid] && !st.turn) sysNotify(title(ev.sid), '回复完成', ev.sid);
   } else if (ev.type === 'perm' && ev.req) sysNotify(title(ev.req.sid), '需要你确认：' + ev.req.tool, ev.req.sid);
   else if (ev.type === 'notice') sysNotify(ev.title || title(ev.sid), 'CLI 在等你处理：' + (ev.text || ''), ev.sid);
 });
@@ -857,15 +857,23 @@ function drawAiHub(st, g) {
   const ready = st && st.ready === true;
   const stateText = ready ? '已就绪' : st && st.running ? '进程已启动，等待就绪' : '未启动';
   const lan = st && st.lan || {};
-  body.innerHTML = head('AI-HUB', '使用现有 AI-HUB App 控制当前工作台；不需要修改 App') +
-    '<div class="sj-grp">' +
-      row('宿主状态', `<span>${stateText}</span>`, ready ? '面板服务运行正常' : '启动仅影响 AI-HUB 兼容宿主，不影响正在运行的 CLI') +
-      row('局域网入口', `<span>${lan.enabled && lan.state === 'listening' ? esc(`已监听 · ${lan.port || 51887}`) : '未开启'}</span>`, '手机和电脑需要在同一网络，或自行配置直连线路') +
-      row('已配对设备', `<span>${Math.max(0, +(st && st.devices) || 0)}</span>`, '设备凭据由 AI-HUB 宿主独立管理') +
-      row('公网中转', `<span>${st && st.relayConfigured ? '已配置' : '未配置'}</span>`, '默认离线；外部线路只在面板中显式配置') +
+  const lanText = lan.enabled && lan.state === 'listening' ? `已监听 · ${lan.port || 51887}` : '未开启';
+  const devices = Math.max(0, +(st && st.devices) || 0);
+  const relayText = st && st.relayConfigured ? '已配置' : '未配置';
+  body.innerHTML = head('AI-HUB', '') +
+    '<div class="sj-ai-toolbar">' +
+      `<div class="sj-ai-status" role="status"><i${ready ? ' class="on"' : ''} aria-hidden="true"></i>${stateText}</div>` +
+      `<div class="sj-ai-summary"><span>局域网 ${esc(lanText)}</span><span>已配对 ${devices} 台</span><span>公网中转 ${relayText}</span></div>` +
+      `<div class="sj-ai-actions"><button type="button" class="sj-btn" data-a="toggle"${AI.busy ? ' disabled' : ''}>${AI.busy ? '请稍候…' : ready ? '停止宿主' : '启动宿主'}</button>` +
+      `${ready ? '<button type="button" class="sj-btn" data-a="open">在新窗口打开</button>' : ''}</div>` +
     '</div>' +
-    `<div class="sj-ai-actions"><button type="button" class="sj-btn" data-a="toggle"${AI.busy ? ' disabled' : ''}>${AI.busy ? '请稍候…' : ready ? '停止宿主' : '启动宿主'}</button>` +
-    `${ready ? '<button type="button" class="sj-btn" data-a="open">在新窗口打开</button>' : ''}</div>` +
+    '<details class="sj-ai-info"><summary>宿主详情</summary>' +
+    '<div class="sj-lead">使用现有 AI-HUB App 控制当前工作台；不需要修改 App</div><div class="sj-grp">' +
+      row('宿主状态', `<span>${stateText}</span>`, ready ? '面板服务运行正常' : '启动仅影响 AI-HUB 兼容宿主，不影响正在运行的 CLI') +
+      row('局域网入口', `<span>${esc(lanText)}</span>`, '手机和电脑需要在同一网络，或自行配置直连线路') +
+      row('已配对设备', `<span>${devices}</span>`, '设备凭据由 AI-HUB 宿主独立管理') +
+      row('公网中转', `<span>${relayText}</span>`, '外部线路在下方面板中配置') +
+    '</div></details>' +
     (ready
       ? '<div class="sj-ai-frame"><iframe src="http://127.0.0.1:3080/api/relay/panel" title="AI-HUB 配对与连接设置" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe></div>'
       : '<div class="sj-none"><b>启动后在这里配对</b><span>AI-HUB 的二维码、设备和线路设置会直接显示在这里</span></div>');

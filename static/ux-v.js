@@ -510,7 +510,7 @@ function unsentIn(ev) {
     qs.forEach(p => p.remove()); S.pendings = S.pendings.filter(p => !qs.includes(p));
     if (!txt) return;
     if (!input.value.includes(txt)) { input.value = [txt, input.value].filter(x => x && x.trim()).join('\n\n'); input.dispatchEvent(new Event('input', {bubbles: true})); }
-    toast(ev.stopped ? '已停止，排队的消息已放回输入框' : '排队的消息没发出去，已放回输入框');
+    toast(ev.error || (ev.stopped ? '已停止，排队的消息已放回输入框' : '排队的消息没发出去，已放回输入框'));
   } else if (txt) {
     const d = store.get('draft.' + ev.sid, null);
     if (!(d && d.includes(txt))) store.set('draft.' + ev.sid, [txt, d].filter(Boolean).join('\n\n'));

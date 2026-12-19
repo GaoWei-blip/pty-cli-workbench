@@ -132,6 +132,72 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([i['text'] for i in replay.items], ['历史问题', '历史回答', '外部追加', '继续'])
         self.assertEqual(before, self.fingerprint(path))
 
+    def test_active_writer_failure_keeps_native_history_live(self):
+        native, path = self.rollout()
+        c, = self.imported()
+        before = self.fingerprint(path)
+        events = []
+
+        class Rpc:
+            def request(self, method, args, timeout):
+                raise PV.RpcError(-32603, f'thread {native} already has an active writer')
+
+        with patch.object(PV.ADAPTERS['codex'], 'start_proc', return_value=Rpc()), patch.object(PV, 'emit', side_effect=events.append):
+            c.claim()
+            c.queue.append(('排队消息也没有发出', []))
+            PV.start_turn(c, '这条消息没有发出', [])
+
+        self.assertFalse(c.busy)
+        self.assertIsNone(c.turn)
+        self.assertFalse(Path(c.path).exists(), '未发送成功时不应留下会冻结历史的本地副本')
+        self.assertEqual(before, self.fingerprint(path), '原生 Codex 记录保持只读')
+        self.assertEqual([i['text'] for i in c.items], ['历史问题', '历史回答'])
+        unsent = next(e for e in events if e.get('type') == 'pv-unsent')
+        self.assertEqual(unsent['texts'], ['这条消息没有发出', '排队消息也没有发出'])
+        self.assertIn('Codex Desktop 正在使用', unsent['error'])
+        self.assertTrue(any(e.get('type') == 'reset' and e.get('sid') == c.sid for e in events))
+
+        with path.open('a') as f:
+            f.write(json.dumps(self.message('user', 'Desktop 后续问题')) + '\n')
+            f.write(json.dumps(self.message('assistant', 'Desktop 后续回答')) + '\n')
+        c.ensure_loaded()
+        self.assertEqual([i['text'] for i in c.items[-2:]], ['Desktop 后续问题', 'Desktop 后续回答'])
+        self.assertFalse(Path(c.path).exists())
+
+    def test_recover_legacy_active_writer_copy_only(self):
+        native, path = self.rollout()
+        c, = self.imported()
+        sid = c.sid
+        old_error = f'Codex 续接不上这个对话（thread {native} already has an active writer）。原来的记录可能已被 Codex 删除。'
+        c.claim()
+        c.begin_turn('旧版本未发送的消息', [])
+        c.add({'k': 'error', 'etype': '启动失败', 'text': old_error})
+        c.end_turn('error', error_type='start_failed', error_msg=old_error)
+        with path.open('a') as f:
+            f.write(json.dumps(self.message('assistant', '失败之后 Desktop 仍在继续')) + '\n')
+
+        PV.CONVS.clear()
+        PV.scan()
+        self.assertNotIn(sid, PV.CONVS)
+        backups = list(Path(PV.CONV_DIR).glob(sid + '.jsonl.active-writer-backup*'))
+        self.assertEqual(len(backups), 1, '旧副本改名备份，不直接销毁')
+        c, = self.imported()
+        self.assertEqual(c.sid, sid)
+        c.ensure_loaded()
+        self.assertEqual(c.items[-1]['text'], '失败之后 Desktop 仍在继续')
+        self.assertFalse(Path(c.path).exists())
+
+        # 有过成功本地回复的副本不是“只有未发送尝试”，必须原样保留。
+        _, other_source = self.rollout()
+        other, = [x for x in self.imported() if x.meta['native'] != native]
+        other.claim()
+        other.begin_turn('已经发送', [])
+        other.add({'k': 'text', 'text': '本地回复'})
+        other.end_turn('done')
+        self.assertFalse(PV.recover_active_writer_copy(other.path))
+        self.assertTrue(Path(other.path).exists())
+        self.assertTrue(other_source.exists())
+
     def test_delete_hides_entry_and_archive_override(self):
         native, path = self.rollout(archived=True)
         before = self.fingerprint(path)

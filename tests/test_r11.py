@@ -45,6 +45,27 @@ def test_paste():
     check(all(g.count(b'\x1b') in (0, 2) for g in got) and b''.join(got).count(b'\x1b[201~') == 2, '_flush：图片路径和正文各一个粘贴块，没有多余的 ESC')
 
 
+def test_cli_onboarding():
+    theme = [
+        'Welcome to Claude Code v2.1.335',
+        " Let's get started.",
+        ' Choose the text style that looks best with your terminal',
+        ' To change this later, run /theme',
+        ' ❯ ✔ Auto (match terminal)',
+        '   Dark mode',
+        '   Light mode',
+        '   Dark mode (colorblind-friendly)',
+        '  Syntax theme: Monokai Extended (ctrl+t to disable)',
+    ]
+    d = S.parse_dialog(theme)
+    check(d and d['kind'] == 'theme' and d['cur'] == 0
+          and [o['label'] for o in d['options']][:3] == ['✔ Auto (match terminal)', 'Dark mode', 'Light mode'],
+          'CLI 首次启动：没有通用按键提示的主题页也认成弹窗，默认选中 Auto')
+    notes = ['Welcome to Claude Code v2.1.335', ' Security notes:', ' Press Enter to continue']
+    check(S.security_onboarding(notes), 'CLI 首次启动：认出安全说明页')
+    check(not S.security_onboarding([' Security notes:', ' Press Escape to cancel']), 'CLI 首次启动：其他安全文本不自动按回车')
+
+
 def test_err_label():
     cases = [('rate_limit', '', '接口限流'), ('authentication_failed', '', '鉴权失败'), ('server_error', '', '网关错误'),
              ('unknown', 'API Error: 400 x', '请求被拒绝'), ('unknown', 'API Error: 502 x', '网关错误'), ('billing_error', '', '额度不足'),
@@ -225,6 +246,7 @@ def test_hook_gen():
 
 if __name__ == '__main__':
     test_paste()
+    test_cli_onboarding()
     test_err_label()
     test_title_errors()
     test_title_model_setting()

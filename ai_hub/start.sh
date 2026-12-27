@@ -1,7 +1,6 @@
 #!/bin/bash
 # Start the optional, isolated AI-HUB-compatible host for pty-cli-workbench.
 set -euo pipefail
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN_DIR="${AI_HUB_PLUGIN_DIR:-$(cd "$DIR/.." && pwd)/dsh-mobile-plugin}"
 PORT="${CWB_PORT:-47821}"
@@ -10,38 +9,70 @@ export DSH_MOBILE_PROFILE="${AI_HUB_PROFILE:-cwb}"
 export CWB_AI_HUB=1
 export CWB_WORKBENCH_ROOT="$DIR"
 export CWB_PORT="$PORT"
-# Safe first run: no AI-HUB relay, MQTT fallback or Cloudflare download/tunnel.
-# Set CWB_AI_HUB_OFFLINE=0 only when configuring external routes deliberately.
-export CWB_AI_HUB_OFFLINE="${CWB_AI_HUB_OFFLINE:-1}"
+# 显式参数优先。离线模式只限制公用中转与 Cloudflare 快速隧道，不是网络隔离。
+case "$#:${1:-}" in
+  1:--all-transports) export CWB_AI_HUB_OFFLINE=0 ;;
+  1:--offline) export CWB_AI_HUB_OFFLINE=1 ;;
+  0:) export CWB_AI_HUB_OFFLINE="${CWB_AI_HUB_OFFLINE:-0}" ;;
+  *) echo "用法：$0 [--offline|--all-transports]" >&2; exit 2 ;;
+esac
+case "$CWB_AI_HUB_OFFLINE" in
+  0) mode="插件默认线路：按配置和可用性启用公用中转与 Cloudflare 快速隧道" ;;
+  1) mode="离线模式：禁用公用中转与 Cloudflare 快速隧道，其他已配置线路不变" ;;
+  *) echo "CWB_AI_HUB_OFFLINE 只接受 0 或 1" >&2; exit 2 ;;
+esac
 PROFILE="$DSH_HOME/profiles/$DSH_MOBILE_PROFILE"
 RUN="$DIR/.run/ai-hub"
-PIDFILE="$RUN/host.pid"
+PIDFILE="${AI_HUB_PIDFILE:-$RUN/host.pid}"
 
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
   echo "AI-HUB 宿主已在运行（PID $(cat "$PIDFILE")）"
+  echo "线路模式只在启动时生效；需要切换请先运行 ./ai_hub/stop.sh"
   exit 0
 fi
+mkdir -p "$RUN"
+# 原生 App 只传系统 PATH；优先沿用终端已有的工具，否则补上用户安装目录。
+if ! command -v node >/dev/null || ! command -v pnpm >/dev/null; then
+  NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+  if [ -s "$NVM_DIR/alias/default" ]; then
+    version=$(cat "$NVM_DIR/alias/default")
+    PATH="$PATH:$NVM_DIR/versions/node/v${version#v}/bin"
+  fi
+  export PATH="$PATH:${PNPM_HOME:-$HOME/Library/pnpm}:/opt/homebrew/bin:/usr/local/bin"
+fi
+# 安装阶段尚未启动 node，失败时也要在设置页提示的日志里留下原因。
+install_deps() {
+  pnpm --dir "$1" install --ignore-scripts "$2" 2>&1 | tee -a "$RUN/host.log"
+}
+if ! command -v node >/dev/null; then
+  echo "找不到 Node.js，请检查安装路径" | tee -a "$RUN/host.log" >&2
+  exit 1
+fi
 if [ ! -f "$PLUGIN_DIR/host.js" ] || [ ! -f "$PLUGIN_DIR/package.json" ]; then
-  echo "找不到 dsh-mobile-plugin：$PLUGIN_DIR" >&2
+  echo "找不到 dsh-mobile-plugin：$PLUGIN_DIR" | tee -a "$RUN/host.log" >&2
   echo "可设置 AI_HUB_PLUGIN_DIR=/path/to/dsh-mobile-plugin" >&2
   exit 1
 fi
+if [ ! -f "$PLUGIN_DIR/lib/mobile/workbench/proxy.js" ] || [ ! -f "$PLUGIN_DIR/lib/mobile/workbench/config.js" ]; then
+  echo "缺少工作台桥接文件：$PLUGIN_DIR。请切换至 pty-bridge 分支，或用 AI_HUB_PLUGIN_DIR 指向带桥接的插件目录。" | tee -a "$RUN/host.log" >&2
+  exit 1
+fi
 if ! command -v pnpm >/dev/null 2>&1; then
-  echo "需要先安装 pnpm" >&2
+  echo "需要先安装 pnpm" | tee -a "$RUN/host.log" >&2
   exit 1
 fi
 
-mkdir -p "$PROFILE" "$RUN"
-PNPM_FLAGS=(--config.minimum-release-age=0 --config.strict-dep-builds=false)
-pnpm --dir "$DIR/ai_hub" install --frozen-lockfile "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
-pnpm --dir "$PLUGIN_DIR" install --frozen-lockfile "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
+echo "$mode" | tee -a "$RUN/host.log"
+install_deps "$DIR/ai_hub" --frozen-lockfile
+install_deps "$PLUGIN_DIR" --frozen-lockfile
+mkdir -p "$PROFILE"
 if [ ! -f "$PROFILE/package.json" ]; then
   node -e 'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({name:"cwb-ai-hub-profile",private:true,dependencies:{"@deepseek-ai/dsh":"0.2.2-rc.5"},dsh:{profile:{bundles:["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app"]}}},null,2)+"\n",{mode:0o600})' "$PROFILE/package.json"
 fi
 if [ ! -f "$PROFILE/pnpm-workspace.yaml" ]; then
   printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: true\n' > "$PROFILE/pnpm-workspace.yaml"
 fi
-pnpm --dir "$PROFILE" install --config.auto-install-peers=true "${PNPM_FLAGS[@]}" 2>&1 | tee -a "$RUN/host.log"
+install_deps "$PROFILE" --config.auto-install-peers=true
 
 nohup node "$PLUGIN_DIR/host.js" >> "$RUN/host.log" 2>&1 < /dev/null &
 echo "$!" > "$PIDFILE"

@@ -38,7 +38,7 @@ const S = {
   cur: null, loading: null, buffer: [], cwd: '', title: '', model: null,
   byId: new Map(), tl: null, runner: null, perms: new Map(), opts: {}, recent: false, attsBy: {}, userUp: false,
   expanded: new Set(store.get('expanded', [])), showArch: store.get('showArch', false),
-  filter: '', hits: [], status: '', modalKey: null, pendings: [], atts: [], busyMap: {},
+  filter: '', hits: [], status: '', modalKey: null, pendings: [], atts: [], busyMap: {}, turnMap: {},
   hist: -1, pop: null, phrases: store.get('phrases', DEFAULT_PHRASES),
 };
 
@@ -895,9 +895,10 @@ function renderSide() {
   for (const p of S.projects) nameCount[p.name] = (nameCount[p.name] || 0) + 1;
   /* 11-11：归档的项目和归档的对话都放到底部“已归档”区（原来的“其他”分组和“已归档”开关不再用） */
   const sf = window.CWB && CWB.sideFilter;  // 第十五轮 F2：左栏状态筛选（进行中 / 等我确认 / 未读，ux-l.js），只影响显示
-  const match = s => (!f || s.title.toLowerCase().includes(f)) && (!sf || sf(s));
-  const visible = s => !s.archived && match(s);
-  for (const p of S.projects) for (const s of p.sessions) { if (s.archived && !p.hidden) archCount++; if (s.pinned && !p.hidden && visible(s)) pinned.push(s); }
+  const matchProject = p => !!f && (p.name.toLowerCase().includes(f) || p.cwd.toLowerCase().includes(f));
+  const match = (s, p) => (!f || matchProject(p) || s.title.toLowerCase().includes(f)) && (!sf || sf(s));
+  const visible = (s, p) => !s.archived && match(s, p);
+  for (const p of S.projects) for (const s of p.sessions) { if (s.archived && !p.hidden) archCount++; if (s.pinned && !p.hidden && visible(s, p)) pinned.push(s); }
   if (pinned.length) {
     pinned.sort((a, b) => a.pinned - b.pinned);
     const g = document.createElement('div'); g.className = 'group';
@@ -909,14 +910,14 @@ function renderSide() {
   for (const p of S.projects) {
     if (p.hidden) {  // 归档的项目：整组进“已归档”
       archCount++;
-      const ss = p.sessions.filter(match);
-      if ((!f && !sf) || ss.length || (!sf && p.name.toLowerCase().includes(f))) archived.push([p, ss]);
+      const ss = p.sessions.filter(s => match(s, p));
+      if ((!f && !sf) || ss.length || (!sf && matchProject(p))) archived.push([p, ss]);
       continue;
     }
-    const arch = p.sessions.filter(s => s.archived && match(s));
+    const arch = p.sessions.filter(s => s.archived && match(s, p));
     if (arch.length) archived.push([Object.assign({}, p, {archKey: true}), arch]);  // 没归档的项目里归档的对话
-    const ss = p.sessions.filter(s => !s.pinned && visible(s));
-    if ((f || sf) && !ss.length && (sf || !p.name.toLowerCase().includes(f))) continue;
+    const ss = p.sessions.filter(s => !s.pinned && visible(s, p));
+    if ((f || sf) && !ss.length && (sf || !matchProject(p))) continue;
     box.appendChild(projectGroup(p, ss, f || (sf ? ' ' : ''), nameCount));
   }
   if (archived.length) {
@@ -939,6 +940,10 @@ function renderSide() {
       g.appendChild(a);
     }
     box.appendChild(g);
+  }
+  if (f && !box.childElementCount) {
+    const empty = document.createElement('div'); empty.className = 'pempty';
+    empty.textContent = '没有匹配的项目或对话'; box.appendChild(empty);
   }
   box.scrollTop = top;
   const sa = $('#showArch');
@@ -984,7 +989,8 @@ function findSession(sid) {
 }
 let searchTimer = null;
 $('#filter').addEventListener('input', e => {
-  S.filter = e.target.value; renderSide();
+  $('#projects').scrollTop = 0;
+  S.filter = e.target.value; S.hits = []; renderSide();
   clearTimeout(searchTimer);
   const q = S.filter.trim();
   if (q.length < 2) { S.hits = []; return; }
@@ -1807,8 +1813,10 @@ function applyItems(ev) {
   if (stick) toBottom(); else updateJump();
 }
 function setSideFlags(sid, st) {
-  const busy = !!(st.alive && st.busy);
-  if (S.busyMap[sid] && !busy && !document.hasFocus()) notifyLocal(sessTitle(sid), '回复完成', sid);
+  const busy = !!(st.alive && st.busy), turn = !!st.turn;
+  /* busy 会随终端画面、授权弹窗短暂消失；只有钩子记录的整轮结束才算回复完成 */
+  if (S.turnMap[sid] && !turn && !document.hasFocus()) notifyLocal(sessTitle(sid), '回复完成', sid);
+  S.turnMap[sid] = turn;
   S.busyMap[sid] = busy;
   const s = findSession(sid);
   if (!s) { refreshSide(); return; }
@@ -1839,6 +1847,7 @@ function handle(ev) {
     case 'rekey':
       /* /clear 换了会话 ID：后台已迁到新 ID，界面跟着切过去（旧对话留在列表里） */
       if (S.busyMap[ev.old] != null) { S.busyMap[ev.new] = S.busyMap[ev.old]; delete S.busyMap[ev.old]; }
+      if (S.turnMap[ev.old] != null) { S.turnMap[ev.new] = S.turnMap[ev.old]; delete S.turnMap[ev.old]; }
       if (S.cur === ev.old || S.loading === ev.old) {
         store.set('draft.' + ev.new, input.value.trim() ? input.value : null); S.attsBy[ev.new] = S.atts;
         openSession(ev.new).then(() => { if (S.cur === ev.new) { store.set('draft.' + ev.old, null); delete S.attsBy[ev.old]; } });

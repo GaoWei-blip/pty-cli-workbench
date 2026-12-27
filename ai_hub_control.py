@@ -67,10 +67,12 @@ def api_status(_body):
 
 
 def script_env():
-    env = dict(NS.get('LOGIN_ENV') or os.environ)
-    for key, value in os.environ.items():
-        if key.startswith(('AI_HUB_', 'CWB_')) or key not in env:
-            env[key] = value
+    # 只借用登录环境的工具路径，不把 shell 里的其他凭据传给插件和安装脚本。
+    env = dict(os.environ)
+    login = NS.get('LOGIN_ENV') or {}
+    for key in ('PATH', 'HOME', 'NVM_DIR', 'PNPM_HOME'):
+        if login.get(key):
+            env[key] = login[key]
     env['CWB_PORT'] = str(NS.get('PORT', 47821))
     return env
 
@@ -82,7 +84,18 @@ def preflight_start(env):
     if not (os.path.isfile(os.path.join(plugin_dir, 'host.js')) and os.path.isfile(os.path.join(plugin_dir, 'package.json'))):
         raise ValueError('找不到 AI-HUB 插件目录 dsh-mobile-plugin（默认应与工作台同级，或设置 AI_HUB_PLUGIN_DIR）')
     parts = [p for p in (env.get('PATH') or '').split(os.pathsep) if p]
-    for extra in ('/opt/homebrew/bin', '/usr/local/bin'):
+    # 原生应用没有加载用户 shell 时，与 start.sh 使用相同的工具路径。
+    home = env.get('HOME') or os.path.expanduser('~')
+    nvm = env.get('NVM_DIR') or os.path.join(home, '.nvm')
+    try:
+        with open(os.path.join(nvm, 'alias', 'default'), encoding='utf-8') as f:
+            version = f.read().strip().removeprefix('v')
+        if version:
+            parts.append(os.path.join(nvm, 'versions', 'node', 'v' + version, 'bin'))
+    except OSError:
+        pass
+    pnpm_home = env.get('PNPM_HOME') or os.path.join(home, 'Library', 'pnpm')
+    for extra in (pnpm_home, '/opt/homebrew/bin', '/usr/local/bin'):
         if extra not in parts:
             parts.append(extra)
     search_path = os.pathsep.join(parts)

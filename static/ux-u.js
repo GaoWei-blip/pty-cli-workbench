@@ -618,6 +618,49 @@ const PROV_OPTS = [['all', '全部'], ['claude', 'Claude'], ['codex', 'Codex'], 
 const RANGE_OPTS = [['today', '今天'], ['7d', '7 天'], ['30d', '30 天']];
 const US = {cache: {}, timer: 0, seq: 0, last: null};
 const ukey = () => `${st.range}|${st.prov}|${st.rollup ? 1 : 0}|${st.cscope}`;
+/* 侧栏始终显示今天。单家页的 today 与时段无关；“全部”的顶层 today 只算 Claude，须合计今天各家的 KPI。 */
+let summarySeq = 0, summaryTimer;
+function scheduleSummary(ms) {
+  clearTimeout(summaryTimer);
+  summaryTimer = setTimeout(refreshToday, ms);
+}
+function syncToday(prov, cs, d) {
+  if (!d || prov !== st.prov || cs !== st.cscope) return;
+  const all = prov === 'all';
+  const ps = all ? provsOf(d) : [];
+  const rows = all ? ps.map(p => p.kpi) : [d.today];
+  if (!rows.length || rows.some(k => k?.requests == null)) return;
+  summarySeq++;
+  const scanning = all ? scanInfo(d, ps).on : d.scanning;
+  const requests = rows.reduce((n, k) => n + Number(k.requests), 0);
+  const tokens = rows.reduce((n, k) => n + (+k.tokens || 0), 0);
+  const cost = rows.reduce((n, k) => n + (+k.cost || 0), 0);
+  const fmt = all ? formatTokens : sj.fmtTok;
+  const value = all || d.today.cost == null ? `${fmt(tokens)} Token` : fmtUsd(cost);
+  const text = scanning && !requests ? '正在统计…' : `今天 ${fmtInt(requests)} 次请求 · ${value}`;
+  C.renderUsageSummary(text, cost, all ? '全部' : plabel(prov));
+  scheduleSummary(scanning ? 3000 : MINUTE);  // 面板扫描时每 2 秒刷新，优先用它的结果
+}
+async function refreshToday() {
+  if (document.hidden) return;
+  const {prov, cscope: cs} = st, seq = ++summarySeq;
+  scheduleSummary(MINUTE);
+  try {
+    const d = prov === 'claude' ? await api('usage-summary', {claudeScope: cs})
+      : await api('usage', prov === 'all' ? {range: 'today', provider: 'all', claudeScope: cs} : {range: 'today', legacy: prov});
+    if (seq === summarySeq) syncToday(prov, cs, d);
+  } catch {} // 暂时不可用时保留上次成功的结果
+}
+function changeScope(key, value) {
+  st[key] = value; sset(key, value); hideTip();
+  summarySeq++;
+  C.renderUsageSummary('正在统计…', 0, plabel(st.prov, '全部'));
+  // 优先复用面板响应；若面板提前关闭，仍独立刷新。
+  scheduleSummary(st.prov === 'all' && st.range !== 'today' ? 0 : 2000);
+  if (key === 'cscope' && st.prov === 'all') loadUsage(sj.gen());
+  else render();
+}
+const scopeActions = {uprov: v => changeScope('prov', v), ucscope: v => changeScope('cscope', v)};
 /* 11-23 用户要求：只看某一家（Claude、Codex、Antigravity）时整页恢复第十四轮的“用量”页（ux-j.js 的 rUsage：指标卡、柱状图、
    模型 Top 4、活跃度、用量最多的对话、最近请求），不显示速度块和 T3 样式的用量块。
    Claude：数据是 usage 接口原有字段（只算工作台），额度卡用上面 11-23 版的 Claude 老卡（没有 5 小时、显示剩余）。
@@ -638,8 +681,7 @@ function renderOld() {
   if (lead && OLD_LEAD[st.prov]) lead.textContent = OLD_LEAD[st.prov];
   (lead || b.querySelector('.sj-hd')).insertAdjacentHTML('afterend',
     `<div class="uu-top uu-top-old">${sj.seg('uprov', PROV_OPTS, st.prov, '提供方')}${st.prov === 'claude' ? cscopeSeg() : ''}</div>`);
-  sj.bind(b.querySelector('.uu-top-old'), {uprov: v => { st.prov = v; sset('prov', v); hideTip(); render(); },
-    ucscope: v => { st.cscope = v; sset('cscope', v); hideTip(); render(); }});
+  sj.bind(b.querySelector('.uu-top-old'), scopeActions);
   const oc = b.querySelector('.sj-qcard');  // 老页面自带的额度卡（Claude 的，有 5 小时、显示已用）换成这一家的
   if (oc) { const box = document.createElement('div'); box.className = 'uu-qbody uu-qbody-old'; oc.replaceWith(box); }
   const rs = b.querySelector('.sj-ubar .sj-seg[data-k=range]');
@@ -666,9 +708,8 @@ function render() {
     '<section class="uu-sec" data-b="speed"><h3 class="uu-h">速度</h3><div class="uu-sbody"></div></section>' +
     '<section class="uu-sec" data-b="usage"><h3 class="uu-h">用量<span class="uu-scan" hidden></span></h3><div class="uu-ubody"></div></section></div>';
   sj.bind(b.querySelector('.uu-top'), {
-    uprov: v => { st.prov = v; sset('prov', v); hideTip(); if (v !== 'all') { render(); return; } drawQuota(); refreshQuota(g); loadUsage(g); },
+    ...scopeActions,
     urange: v => { st.range = v; sset('range', v); hideTip(); loadUsage(g); },
-    ucscope: v => { st.cscope = v; sset('cscope', v); hideTip(); loadUsage(g); },
   }, {refresh: (e, btn) => {
     if (btn.classList.contains('spin')) return;
     btn.classList.add('spin');
@@ -702,6 +743,7 @@ async function loadUsage(g, quiet) {
   }
   if (!live(g) || seq !== US.seq) return;
   d = d && typeof d === 'object' ? d : {};
+  if (st.range === 'today') syncToday(st.prov, st.cscope, d);
   const same = cached && JSON.stringify(cached) === JSON.stringify(d);
   US.cache[key] = d;
   if (!same) drawData(d);
@@ -981,5 +1023,7 @@ if (ent) ent[1] = '额度与速度';
 const navBtn = document.querySelector('#sjSet .sj-nav [data-s="usage"]');
 if (navBtn) navBtn.textContent = '额度与速度';
 sj.RENDER.usage = render;
-C.uu = {state: st, quota: QS, last: () => US.last, render, remainingPercent, paceRemainingPercent, paceOf, formatResetsIn, formatTokens};
+C.uu = {state: st, quota: QS, last: () => US.last, render, syncToday, remainingPercent, paceRemainingPercent, paceOf, formatResetsIn, formatTokens};
+refreshToday();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
 })();

@@ -1,5 +1,6 @@
 """AI-HUB 设置页宿主管理接口的窄契约；测试不启动真实 Node 宿主。"""
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -102,12 +103,13 @@ class AiHubControlTest(unittest.TestCase):
             self.assertIn('pnpm', str(missing_pnpm.exception))
 
     def test_script_env_uses_login_env_path(self):
-        AH.NS['LOGIN_ENV'] = {'PATH': '/opt/homebrew/bin:/usr/bin', 'HOME': '/tmp/home'}
+        AH.NS['LOGIN_ENV'] = {'PATH': '/opt/homebrew/bin:/usr/bin', 'HOME': '/tmp/home', 'PRIVATE_KEY': 'not-for-plugin'}
         with mock.patch.dict(os.environ, {'PATH': '/usr/bin', 'AI_HUB_PLUGIN_DIR': '/tmp/custom-plugin'}, clear=True):
             env = AH.script_env()
         self.assertEqual(env['PATH'], '/opt/homebrew/bin:/usr/bin')
         self.assertEqual(env['AI_HUB_PLUGIN_DIR'], '/tmp/custom-plugin')
         self.assertEqual(env['CWB_PORT'], '47821')
+        self.assertNotIn('PRIVATE_KEY', env)
 
     def test_preflight_checks_homebrew_and_local_fallback_paths(self):
         with tempfile.TemporaryDirectory() as parent:
@@ -130,6 +132,57 @@ class AiHubControlTest(unittest.TestCase):
             for _, p in seen:
                 self.assertIn('/opt/homebrew/bin', p.split(os.pathsep))
                 self.assertIn('/usr/local/bin', p.split(os.pathsep))
+
+
+    def test_start_transport_flags(self):
+        for args, expected in [([], '0'), (['--offline'], '1'), (['--all-transports'], '0')]:
+            with self.subTest(args=args):
+                with tempfile.TemporaryDirectory() as root:
+                    fake = os.path.join(root, 'bin')
+                    os.makedirs(fake)
+                    log = os.path.join(root, 'mode.log')
+                    tools = {
+                        'pnpm': '#!/bin/sh\nexit 0\n',
+                        'curl': '#!/bin/sh\nprintf \'%s\\n\' \'{"ok":true,"service":"dsh-mobile-plugin"}\'\n',
+                        'node': '#!/bin/sh\nprintf \'%s\\n\' "$CWB_AI_HUB_OFFLINE" > "$FAKE_LOG"\n',
+                    }
+                    for name, content in tools.items():
+                        path = os.path.join(fake, name)
+                        with open(path, 'w') as f:
+                            f.write(content)
+                        os.chmod(path, 0o755)
+                    plugin = os.path.join(root, 'dsh-mobile-plugin')
+                    os.makedirs(os.path.join(plugin, 'lib/mobile/workbench'))
+                    for file in ('host.js', 'package.json', 'lib/mobile/workbench/config.js', 'lib/mobile/workbench/proxy.js'):
+                        open(os.path.join(plugin, file), 'w').close()
+                    path_env = fake + ':/usr/bin:/bin'
+                    if not args:  # macOS 原生 App 没有加载用户 shell 的 PATH
+                        nvm = os.path.join(root, '.nvm')
+                        os.makedirs(os.path.join(nvm, 'alias'))
+                        with open(os.path.join(nvm, 'alias', 'default'), 'w') as f:
+                            f.write('24.22.1\n')
+                        for tool, directory in [('node', '.nvm/versions/node/v24.22.1/bin'),
+                                                ('pnpm', 'Library/pnpm')]:
+                            os.makedirs(os.path.join(root, directory))
+                            os.rename(os.path.join(fake, tool), os.path.join(root, directory, tool))
+                        AH.preflight_start({'HOME': root, 'PATH': path_env, 'AI_HUB_PLUGIN_DIR': plugin})
+                    result = subprocess.run(
+                        [os.path.join(ROOT, 'ai_hub', 'start.sh'), *args],
+                        capture_output=True, text=True, timeout=10,
+                        env=dict(HOME=root, PATH=path_env, FAKE_LOG=log, AI_HUB_PLUGIN_DIR=plugin,
+                                 AI_HUB_PIDFILE=os.path.join(root, 'host.pid'), AI_HUB_DSH_HOME=os.path.join(root, 'dsh')),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    with open(log) as f:
+                        self.assertEqual(f.read().strip(), expected)
+
+    def test_start_rejects_unknown_transport_argument(self):
+        result = subprocess.run(
+            [os.path.join(ROOT, 'ai_hub', 'start.sh'), '--unknown'],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--all-transports', result.stderr)
 
 
 if __name__ == '__main__':

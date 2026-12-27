@@ -42,7 +42,11 @@
 .h-model .h-mfoot{flex:none;padding:0 6px 6px}
 .h-pop.h-mode{width:300px}
 .h-pop.h-plusm{width:236px}
-.h-pop.h-projm{width:300px}
+.h-pop.h-projm{width:300px;display:flex;flex-direction:column;overflow:hidden}
+.h-projm input{flex:none;margin:2px 2px 6px;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--strong);font:inherit}
+.h-projm input:focus{outline:none;border-color:var(--accent)}
+.h-proj-list{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.h-proj-list .h-mi[hidden]{display:none}
 .h-pop.h-subpop{width:280px;z-index:41;animation-name:hFade}
 .h-mi{display:flex;align-items:center;gap:10px;width:100%;min-width:0;box-sizing:border-box;margin:0;padding:7px 10px;border:0;border-radius:8px;
   background:transparent;color:var(--fg);font:inherit;text-align:left;cursor:pointer}

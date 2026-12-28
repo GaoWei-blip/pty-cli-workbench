@@ -202,7 +202,7 @@ C.homeSend = async (now, direct) => {
   const H = C.home.state;
   if (H.creating) return;
   const fromInput = direct == null, text = fromInput ? input.value : String(direct || '');
-  if (fromInput && S.atts.some(a => !a.path)) { toast('图片还在上传，稍等一下再发'); return; }
+  if (fromInput && S.atts.some(a => !a.path)) { toast('附件还在上传，稍等一下再发'); return; }
   if (!text.trim() && !(fromInput && S.atts.length)) { input.focus(); return; }
   const cwd = C.home.cwd();
   if (!cwd) { toast('先选一个项目文件夹'); const fc = $('#hProj'); if (fc) fc.click(); return; }
@@ -504,14 +504,20 @@ function liveIn(sid, st) {
 /* ================= 复核修复 6：出错结束时没发出去的排队消息，放回输入框 ================= */
 function unsentIn(ev) {
   /* 12-01：没发出去的排队消息退回来：收掉“排队中”气泡，正文放在输入框已有内容的前面（和“撤回”一样），不再只在输入框为空时才放 */
-  const txt = (ev.texts || []).join('\n\n');
+  const drafts = (ev.texts || []).map(C.draftParts);
+  const txt = drafts.map(d => d.text).filter(Boolean).join('\n\n');
+  const atts = drafts.flatMap(d => d.atts);
+  for (const path of ev.images || []) atts.push({path, name: path.split('/').pop(), url: C.fileUrl(path)});
   if (ev.sid === S.cur) {
     const qs = S.pendings.filter(p => p.classList.contains('queued'));
     qs.forEach(p => p.remove()); S.pendings = S.pendings.filter(p => !qs.includes(p));
-    if (!txt) return;
+    if (!txt && !atts.length) return;
+    if (atts.length) { S.hist = -1; S.atts.unshift(...atts); C.renderAtts(); }
     if (!input.value.includes(txt)) { input.value = [txt, input.value].filter(x => x && x.trim()).join('\n\n'); input.dispatchEvent(new Event('input', {bubbles: true})); }
     toast(ev.error || (ev.stopped ? '已停止，排队的消息已放回输入框' : '排队的消息没发出去，已放回输入框'));
-  } else if (txt) {
+  } else {
+    if (atts.length) S.attsBy[ev.sid] = [...atts, ...(S.attsBy[ev.sid] || [])];
+    if (!txt) return;
     const d = store.get('draft.' + ev.sid, null);
     if (!(d && d.includes(txt))) store.set('draft.' + ev.sid, [txt, d].filter(Boolean).join('\n\n'));
   }

@@ -656,7 +656,7 @@ async function loadPrefs() {
 C.homeSend = async (now, direct) => {
   if (H.creating) return;
   const fromInput = direct == null, text = fromInput ? input.value : String(direct || '');
-  if (fromInput && S.atts.some(a => !a.path)) { toast('图片还在上传，稍等一下再发'); return; }
+  if (fromInput && S.atts.some(a => !a.path)) { toast('附件还在上传，稍等一下再发'); return; }
   if (!text.trim() && !(fromInput && S.atts.length)) { input.focus(); return; }
   const cwd = homeCwd();
   if (!cwd) { toast('先选一个项目文件夹'); const fc = $('#hProj'); if (fc) fc.click(); return; }

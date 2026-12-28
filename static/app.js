@@ -155,9 +155,26 @@ const CJK_STRONG = {name: 'cjkStrong', level: 'inline',
     return {type: 'cjkStrong', raw: m[0], tokens: this.lexer.inlineTokens(m[1])};
   },
   renderer(t) { return `<strong>${this.parser.parseInline(t.tokens)}</strong>`; }};
+/* 文件引用只在显示时缩成文件名。data-path 保留原路径，复用预览、访达和右键菜单。 */
+const FILE_ICON = '<svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h6l4 4v9H3zM9 1.5v4h4M6 8h4M6 11h3"/></svg>';
+function fileName(path) {
+  const name = path.split('/').pop();
+  return /\/uploads\/\d{8}\//.test(path) ? name.replace(/^\d{6}-[a-f\d]{4}-/, '') : name;
+}
+function fileChip(path) {
+  return `<button type="button" class="path file-chip" data-path="${esc(path)}" title="${esc(path)}\n${pathTip(path)}">${FILE_ICON}<span>${esc(fileName(path))}</span></button>`;
+}
+const FILE_CITATION = {name: 'fileCitation', level: 'inline',
+  start(src) { const i = src.search(/::?codex-file-citation\{/); return i < 0 ? undefined : i; },
+  tokenizer(src) {
+    const m = /^::?codex-file-citation\{((?:[^"}\n]|"[^"\n]*")*)\}/.exec(src);
+    const path = m && /(?:^|\s)path\s*=\s*"([^"\n]+)"/.exec(m[1]);
+    if (path) return {type: 'fileCitation', raw: m[0], path: path[1]};
+  },
+  renderer(t) { return fileChip(t.path); }};
 if (window.marked) {
   marked.use({gfm: true, renderer: {html(t) { return esc(typeof t === 'string' ? t : (t && (t.text || t.raw)) || ''); }}});
-  marked.use({extensions: [MATH_BLOCK, MATH_DISPLAY, MATH_INLINE, CJK_STRONG]});
+  marked.use({extensions: [MATH_BLOCK, MATH_DISPLAY, MATH_INLINE, CJK_STRONG, FILE_CITATION]});
 }
 /* 11-23：agy（Antigravity）回复里的文件链接写成 file:///Users/…，DOMPurify 默认不放行 file: 协议，会把 href 整个删掉，
    链接看着是蓝的却点不动；图片 src 同理。清洗前先把 file:// 换成普通绝对路径，后面照常走侧栏预览和 /file 取图。 */
@@ -188,6 +205,18 @@ function isPathLike(s) {
 }
 const NO_PREVIEW = /\.(docx?|xlsx?|pptx?|key|pages|numbers|zip|dmg|mp4|mov|mp3)$/i;
 const pathTip = p => (NO_PREVIEW.test(p.replace(/:\d+(-\d+)?$/, '')) ? '点击在访达中显示' : '点击在侧栏预览 · ⌘ 点击在访达中显示') + ' · 右键更多';
+const FILE_MENTION = /(^|\s)@(?:"(~?\/[^"\n]+)"|(~?\/[^\s"]+))/g;
+function userHtml(text = '') {
+  let html = '', last = 0;
+  for (const m of text.matchAll(FILE_MENTION)) {
+    const path = m[2] || m[3];
+    if (path.endsWith('/')) continue;
+    html += esc(text.slice(last, m.index)) + m[1] + fileChip(path);
+    last = m.index + m[0].length;
+  }
+  return `<div class="utext">${html}${esc(text.slice(last))}</div>`;
+}
+const displayTitle = title => (title || '').replace(FILE_MENTION, (m, space, quoted, bare) => space + (fileName(quoted || bare) || m.trim()));
 /* 11-23：正文里没加反引号的完整路径（/Users/…、~/… 开头，以常见扩展名结尾）也做成可点的 */
 const ABS_IN_TEXT = new RegExp(`(?:~|/(?:Users|Volumes|Applications|Library|private|tmp|opt))/[^\\s<>"'\`，。；：！？、“”‘’]*?\\.(?:${FILE_EXT})(?![\\w.\\-])`, 'gi');
 function linkTextPaths(el) {
@@ -351,7 +380,7 @@ function renderItem(it, nested) {
   switch (it.k) {
     case 'user':
       el.className = 'user';
-      el.innerHTML = (nested ? '' : `<span class="ustat">${esc(statText(it.stat))}</span>`) + (it.mid ? `<span class="qtag mid">已插入当前回复${it.merged > 1 ? '（合并 ' + it.merged + ' 条）' : ''}</span>` : (it.merged > 1 ? `<span class="qtag mid">排队的 ${it.merged} 条合成一条发出</span>` : '')) + `<div class="utext">${esc(it.text)}</div>` +
+      el.innerHTML = (nested ? '' : `<span class="ustat">${esc(statText(it.stat))}</span>`) + (it.mid ? `<span class="qtag mid">已插入当前回复${it.merged > 1 ? '（合并 ' + it.merged + ' 条）' : ''}</span>` : (it.merged > 1 ? `<span class="qtag mid">排队的 ${it.merged} 条合成一条发出</span>` : '')) + userHtml(it.text) +
         (Array.isArray(it.imgs) ? thumbs(it.imgs) : (it.imgs ? `<div><span class="chip">图片 ×${it.imgs}</span></div>` : ''));
       if (nested) el.innerHTML = esc(it.text.slice(0, 600));
       break;
@@ -766,7 +795,7 @@ function sessionRow(s, showProject) {
   a.className = 'srow' + (s.sid === S.cur ? ' active' : '') + (s.archived ? ' arch' : '') + (window.CWB && CWB.isSel && CWB.isSel(s.sid) ? ' sel' : '');  // 第十一轮 B：多选
   a.title = s.title; a.dataset.sid = s.sid;
   const dot = s.attention ? 'att' : s.busy ? 'busy' : s.running ? 'on' : '';
-  a.innerHTML = `<span class="sdot ${dot}"></span><span class="stitle">${s.pinned ? '<i class="pin">⬆</i>' : ''}${esc(s.title)}${s.wt ? '<span class="wtag">工作树</span>' : ''}` +
+  a.innerHTML = `<span class="sdot ${dot}"></span><span class="stitle">${s.pinned ? '<i class="pin">⬆</i>' : ''}${esc(displayTitle(s.title))}${s.wt ? '<span class="wtag">工作树</span>' : ''}` +
     (showProject ? `<span class="phint">${esc(projName(s.sid))}</span>` : '') + `</span><span class="stime">${fmtTime(s.mtime)}</span>` +
     `<button class="smore" title="更多">⋯</button>`;
   a.onclick = e => { if (e.target.closest('.smore')) { e.stopPropagation(); sessionMenu(e.target, s); return; } if (window.CWB && CWB.sideClick && CWB.sideClick(e, s)) return; openSession(s.sid); };
@@ -1002,14 +1031,14 @@ $('#filter').addEventListener('keydown', e => { if (e.key === 'Escape') { e.targ
 
 /* ================= 打开 / 新建对话 ================= */
 function renderTop() {
-  $('#title').textContent = S.title || '新对话';
+  $('#title').textContent = displayTitle(S.title) || '新对话';
   const full = S.cwd ? (S.home && S.cwd.startsWith(S.home) ? '~' + S.cwd.slice(S.home.length) : S.cwd) : '';
   const parts = full.split('/').filter(Boolean);
   const compact = parts.length > 2 ? parts.slice(-2).join('/') : full;
   const cwdEl = $('#cwd');
   cwdEl.textContent = compact;
   cwdEl.title = full ? '在访达中显示：' + full : '';
-  document.title = (S.title || '新对话') + ' · Claude 工作台';
+  document.title = $('#title').textContent + ' · Claude 工作台';
 }
 $('#title').ondblclick = () => { const s = findSession(S.cur); if (s) renameSession(s); };
 $('#title').title = '双击改名';
@@ -1428,11 +1457,14 @@ function pickPop() {
 function histStep(d) {
   const us = userItems().map(u => u.text).filter(Boolean).reverse();
   if (!us.length) return false;
-  if (S.hist === -1) S.histDraft = input.value;
+  if (S.hist === -1) S.histDraft = {text: input.value, atts: S.atts};
   const n = S.hist + d;
   if (n < -1 || n >= us.length) return true;
   S.hist = n;
-  input.value = n === -1 ? (S.histDraft || '') : us[n];
+  const draft = n === -1 ? S.histDraft : draftParts(us[n]);
+  input.value = draft.text;
+  S.atts = n === -1 ? draft.atts : [...S.histDraft.atts, ...draft.atts];
+  renderAtts();
   autosize();
   input.selectionStart = input.selectionEnd = d > 0 ? 0 : input.value.length;
   return true;
@@ -1476,16 +1508,34 @@ function insertText(t) {
   input.value = pre + sep + t + input.value.slice(e);
   autosize(); input.focus(); saveDraft();
 }
-const mention = p => '@' + (/\s/.test(p) ? `"${p}"` : p) + ' ';
+/* 只有图片走 images。普通文件在发送时才附到正文末尾，每行一个，撤回时还原到附件栏。 */
+function messageText(text, atts) {
+  const files = atts.filter(a => !a.url).map(a => '@' + (/\s/.test(a.path) ? `"${a.path}"` : a.path));
+  return files.length ? [text.trimEnd(), ...files].filter(Boolean).join('\n') : text;
+}
+function draftParts(text) {
+  const lines = text.split('\n'), atts = [];
+  while (lines.length) {
+    const line = lines[lines.length - 1];
+    const [m] = line.matchAll(FILE_MENTION);
+    if (!m || m[0] !== line || m[1]) break;
+    const path = m[2] || m[3];
+    if (path.endsWith('/')) break;
+    atts.unshift({path, name: fileName(path)});
+    lines.pop();
+  }
+  return {text: lines.join('\n'), atts};
+}
 const IMG_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 function renderAtts() {
   const box = $('#atts'); box.innerHTML = '';
   S.atts.forEach((a, i) => {
     const el = document.createElement('div');
     el.className = 'att' + (a.path ? '' : ' loading');
-    el.innerHTML = `<img src="${esc(a.url)}" alt=""><span>${esc(a.name)}</span><button title="移除">×</button>`;
-    el.querySelector('img').onclick = () => lightbox(a.url);
-    el.querySelector('button').onclick = () => { S.atts.splice(i, 1); renderAtts(); };
+    el.title = a.path || a.name;
+    el.innerHTML = (a.url ? `<img src="${esc(a.url)}" alt="">` : FILE_ICON) + `<span>${esc(a.name)}</span><button title="移除" aria-label="移除 ${esc(a.name)}">×</button>`;
+    if (a.url) el.querySelector('img').onclick = () => lightbox(a.url);
+    el.querySelector('button').onclick = () => { S.hist = -1; S.atts.splice(i, 1); renderAtts(); };
     box.appendChild(el);
   });
   updateRunner(S.runner);
@@ -1502,26 +1552,34 @@ async function addFiles(files, fromDrop) {
   if (fromDrop) {
     try { located = (await api('locate', {items: files.map(f => ({name: f.name, size: f.size, mtime: f.lastModified}))})).paths || []; } catch {}
   }
+  if (S.cur !== sid) return;
+  const atts = S.atts, added = files.map((f, i) => {
+    const isImg = (f.type || '').startsWith('image/') || IMG_RE.test(f.name);
+    return {name: f.name || (isImg ? '截图' : '文件'), url: isImg ? URL.createObjectURL(f) : null, path: located[i] || null};
+  });
+  S.hist = -1; atts.push(...added); renderAtts();
   let copies = 0;
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i], isImg = (f.type || '').startsWith('image/') || IMG_RE.test(f.name);
-    if (isImg) {
-      const a = {name: f.name || '截图', url: URL.createObjectURL(f), path: located[i] || null};
-      S.atts.push(a); renderAtts();
-      if (!a.path) { try { a.path = await upload(f); } catch (e) { toast(e.message); S.atts = S.atts.filter(x => x !== a); } renderAtts(); }
-    } else if (located[i]) { if (S.cur === sid) insertText(mention(located[i])); }
-    else { try { const up = await upload(f); if (S.cur === sid) { insertText(mention(up)); copies++; } } catch (e) { toast(e.message); } }
-    if (S.cur !== sid) return;
+  for (const [i, a] of added.entries()) {
+    if (a.path || !atts.includes(a)) continue;
+    try { a.path = await upload(files[i]); if (!a.url) copies++; }
+    catch (e) {
+      const index = atts.indexOf(a);
+      if (index >= 0) atts.splice(index, 1);
+      toast(e.message);
+    }
+    if (S.atts === atts) renderAtts();
   }
-  if (copies) toast('没找到原文件，已改用一份副本');
+  if (copies && S.cur === sid) toast('没找到原文件，已改用一份副本');
 }
-/* 第十一轮 B：原生 App 里粘贴访达复制的文件——向外壳要剪贴板里的原路径；图片作附件（显示缩略图），其他文件插入 @路径。
+/* 第十一轮 B：原生 App 里粘贴访达复制的文件——向外壳要剪贴板里的原路径。
    外壳（native/main.swift）注入 CWB_NATIVE_PASTE 表示支持；回调 CWB_pasteFiles(id, 路径数组)。不在原生 App 里保持原来的行为。 */
 function addPaths(paths) {
-  for (const p of paths || []) {
-    if (IMG_RE.test(p)) { S.atts.push({name: p.split('/').pop(), url: fileUrl(p), path: p}); renderAtts(); }
-    else insertText(mention(p));
+  if (!paths || !paths.length) return;
+  S.hist = -1;
+  for (const p of paths) {
+    S.atts.push({name: fileName(p), url: IMG_RE.test(p) ? fileUrl(p) : null, path: p});
   }
+  renderAtts();
 }
 const pasteCbs = {};
 let pasteSeq = 0;
@@ -1536,17 +1594,18 @@ function nativePastePaths() {
 input.addEventListener('paste', async e => {
   const cd = e.clipboardData, files = [...(cd && cd.files || [])], text = cd ? cd.getData('text/plain') || '' : '';
   const types = [...(cd && cd.types || [])];
+  const filePaste = files.length && (!text.trim() || text.trim() === files.map(f => f.name).join('\n'));
   if (window.CWB_NATIVE_PASTE && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cwb &&
       (files.length || types.includes('Files') || (text && text.length < 1024 && !/\n/.test(text)))) {  // 访达复制的文件在网页里可能只露出文件名文字，单行短文字也问一下外壳
     e.preventDefault();
     const sid = S.cur, paths = await nativePastePaths();
     if (S.cur !== sid) return;
     if (paths.length) { addPaths(paths); return; }
-    if (files.length && !text.trim()) addFiles(files, false);
+    if (filePaste) addFiles(files, false);
     else if (text) { input.focus(); document.execCommand('insertText', false, text); }
     return;
   }
-  if (files.length && !text.trim()) { e.preventDefault(); addFiles(files, false); }
+  if (filePaste) { e.preventDefault(); addFiles(files, false); }
 });
 let dragDepth = 0;
 window.addEventListener('dragenter', e => { if ([...e.dataTransfer.types].includes('Files')) { dragDepth++; document.body.classList.add('dragging'); } });
@@ -1558,8 +1617,9 @@ window.addEventListener('drop', e => {
   addFiles(e.dataTransfer.files, true);
 });
 $('#attach').onclick = async () => {
+  const sid = S.cur;
   const d = await api('pick-files').catch(() => ({paths: []}));
-  addPaths(d.paths);
+  if (S.cur === sid) addPaths(d.paths);
 };
 
 /* --- 发送（回复进行中发送的显示“排队中”：CLI 会在下一步工具结束时插进当前回复；可立即发送或撤回）--- */
@@ -1585,16 +1645,17 @@ async function unqueue() {
   try {
     const d = await api('unqueue', {sid: S.cur, texts: qs.map(p => p._text || '')});
     if (!d.ok) { toast(d.error || '撤回失败'); return; }
-    const texts = qs.map(p => p._text).filter(Boolean), atts = qs.flatMap(p => p._atts || []);
+    const drafts = qs.map(p => draftParts(p._text));
+    const texts = drafts.map(d => d.text), atts = drafts.flatMap((d, i) => [...d.atts, ...qs[i]._atts]);
     qs.forEach(p => p.remove()); S.pendings = S.pendings.filter(p => !qs.includes(p));
     input.value = [...texts, input.value].filter(x => x && x.trim()).join('\n\n');
-    S.atts = [...atts, ...S.atts]; renderAtts(); autosize(); input.focus();
+    S.hist = -1; S.atts.unshift(...atts); renderAtts(); autosize(); input.focus();
   } catch (e) { toast(e.message); }
 }
 function makePending(text, atts, queued) {
   const pu = document.createElement('div');
   pu.className = 'user pending';
-  pu.innerHTML = `<div class="utext">${esc((text || '').trim())}</div>` + thumbs((atts || []).map(a => a.url));
+  pu.innerHTML = userHtml((text || '').trim()) + thumbs((atts || []).map(a => a.url));
   pu._text = (text || '').trim(); pu._atts = atts || [];
   if (queued) queueBar(pu);
   return pu;
@@ -1605,9 +1666,10 @@ async function send(now, direct) {
   const fromInput = direct == null;
   if (fromInput) hidePop();
   const busy = S.runner && S.runner.alive && S.runner.busy;
-  const text = fromInput ? input.value : direct;
-  if (fromInput && S.atts.some(a => !a.path)) { toast('图片还在上传，稍等一下再发'); return; }
+  if (fromInput && S.atts.some(a => !a.path)) { toast('附件还在上传，稍等一下再发'); return; }
   const atts = fromInput ? S.atts.slice() : [];
+  const draft = fromInput ? input.value : direct, text = messageText(draft, atts);
+  const images = atts.filter(a => a.url);
   if (!text.trim() && !atts.length) { if (busy) api('interrupt', {sid: S.cur}); return; }
   /* 第十五轮联调：“/btw 问题”走右栏“旁问”（ux-l.js 的 CWB.btwAsk），不进时间线、不排队；后端 send 对 /btw 只返回 {id, btw}，没有记录条目，待发气泡消不掉 */
   const bm = /^\s*\/btw(?:\s+([\s\S]*))?$/i.exec(text);
@@ -1624,17 +1686,17 @@ async function send(now, direct) {
   if (fromInput) { input.value = ''; S.atts = []; renderAtts(); autosize(); store.set('draft.' + S.cur, null); S.hist = -1; }
   S.liveTxt = ''; if (S.liveEl) { S.liveEl.remove(); S.liveEl = null; }
   const queued = (busy || S.pendings.length) && !now;
-  const pu = makePending(text, atts, queued);
+  const pu = makePending(text, images, queued);
   S.pendings.push(pu); $('#feed').appendChild(pu); toBottom();
   try {
-    const r = await api('send', {sid: S.cur, text, images: atts.map(a => a.path), now: !!(now && busy)});
+    const r = await api('send', {sid: S.cur, text, images: images.map(a => a.path), now: !!(now && busy)});
     if (r && r.error) throw Object.assign(new Error(r.error), {data: r});  // 第十五轮 F1：被拦截的命令返回 {error, blocked, hint}
     /* 12-02：要求立即发送但没插进去（Codex、Antigravity 还在连接）：气泡改成“排队中”（能撤回），说一句 */
     if (r && r.queued && now && r.now === false && S.pendings.includes(pu)) { queueBar(pu); toast(NOT_NOW); }
   } catch (e) {
     if (e.data && e.data.blocked) hook('Blocked', e.data, text); else toast(e.message);  // 第十五轮 F1：拦截提示显示在输入框上方（ux-k.js）
     pu.remove(); S.pendings = S.pendings.filter(x => x !== pu);
-    if (fromInput) { input.value = text; S.atts = atts; renderAtts(); autosize(); }
+    if (fromInput) { input.value = draft; S.atts = atts; renderAtts(); autosize(); }
   }
 }
 $('#send').onclick = () => {
@@ -1868,7 +1930,7 @@ function connect() {
 window.CWB = {S, api, $, esc, md, enhance, toast, menu, closeMenu, askText, copy, lightbox, openSession, newSession, load, insertText, forkAt, loadOlder, loadUntil,
   send: () => send(), shortPath, fileUrl, refreshSide, renderSide, sessionRow, statText, fmtTok, fmtSecs, findSession, sessTitle, toggleProject,
   changedFiles, userItems, langOf, hl, openPath, control, renderItem, addMore, sendText: t => send(false, t)};
-Object.assign(window.CWB, {clearMain, addPaths, showModal});  // 第十一轮 B：批量删除、粘贴文件、弹窗关闭后补显授权
+Object.assign(window.CWB, {clearMain, addPaths, draftParts, showModal});  // 第十一轮 B：批量删除、粘贴文件、弹窗关闭后补显授权
 Object.assign(window.CWB, {turnInfo, nearBottom, toBottom, sendImmediate: () => send(true)});  // 第十二轮 D：过程折叠、立即发送
 Object.assign(window.CWB, {store, renderAtts, renderTop, refreshRunner: () => updateRunner(S.runner)});  // 第十四轮 H：首页、输入栏（ux-h.js）
 Object.assign(window.CWB, {curMode, fitHeight});  // 第十四轮 FH：权限药丸和下拉框用同一个模式；首页切换时输入框量高

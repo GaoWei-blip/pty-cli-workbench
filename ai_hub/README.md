@@ -12,7 +12,7 @@ DSH 在这里只承担 Cordis、配对、E2EE、局域网和 AI-HUB 中转的运
 
 ## 启动与配对
 
-本次适配基线：`dsh-mobile-plugin` **0.5.223**（`pty-bridge` 分支），隔离环境使用 `@deepseek-ai/dsh` **0.2.2-rc.5**。需要 Node.js、pnpm 和已启动的工作台。**插件的纯上游 `main` 不包含工作台桥接**，即使版本号相同也不能直接用。
+本次适配基线：`dsh-mobile-plugin` **0.5.223**（`pty-bridge` 分支），隔离环境使用 `@deepseek-ai/dsh` **0.2.2-rc.5**。需要 Node.js **≥ 24.9.0**、pnpm 和已启动的工作台。默认 Node.js 版本过低时，启动脚本会在 nvm 中查找兼容版本，仅对本次启动生效。**插件的纯上游 `main` 不包含工作台桥接**，即使版本号相同也不能直接用。
 
 在 `pty-cli-workbench` 根目录执行：
 

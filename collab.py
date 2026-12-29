@@ -54,6 +54,7 @@ LOST_AFTER = float(os.environ.get('CWB_COLLAB_LOST') or 40)         # 子任务�
 RATE_WIN = 3600
 MINUTE = float(os.environ.get('CWB_COLLAB_MINUTE') or 60)            # 测试可把“分钟”调短
 DEFAULTS = {'on': False, 'provs': {'claude': True, 'codex': True, 'agy': True}, 'perm': 'same',
+            'modelPolicies': {k: {'mode': 'cli', 'model': '', 'effort': '', 'allow': []} for k in PROVS},
             'maxPer': 3, 'maxAll': 5, 'maxMins': 30, 'autoReturn': True}
 RATE_MAX = 10
 
@@ -154,10 +155,33 @@ class Fail(Exception):
 
 
 # ================================================================ 设置
+def model_policy(raw):
+    if not isinstance(raw, dict) or raw.get('mode') not in ('cli', 'fixed', 'agent'):
+        raise ValueError('请选择模型策略。')
+    mode = raw['mode']
+    model = raw.get('model', '') if mode == 'fixed' else ''
+    effort = raw.get('effort', '') if mode != 'agent' else ''
+    allow = raw.get('allow', [])
+    if not isinstance(model, str) or (mode == 'fixed' and not model.strip()) or not isinstance(effort, str):
+        raise ValueError('请选择有效的模型和推理强度。')
+    if not isinstance(allow, list) or not all(isinstance(v, str) and v.strip() for v in allow):
+        raise ValueError('允许模型列表无效。')
+    if model and allow and model not in allow:
+        raise ValueError('固定模型必须在允许列表中。')
+    return {'mode': mode, 'model': model, 'effort': effort, 'allow': list(dict.fromkeys(allow))}
+
+
 def prefs(c=None):
     p = (c if c is not None else NS['load_conf']()).get('collab')
     p = p if isinstance(p, dict) else {}
     out = json.loads(json.dumps(DEFAULTS))
+    if isinstance(p.get('modelPolicies'), dict):
+        for k in PROVS:
+            if k in p['modelPolicies']:
+                try:
+                    out['modelPolicies'][k] = model_policy(p['modelPolicies'][k])
+                except ValueError:
+                    out['modelPolicies'][k]['mode'] = 'invalid'  # 损坏的限制不降级为无限制
     if isinstance(p.get('on'), bool):
         out['on'] = p['on']
     if isinstance(p.get('provs'), dict):
@@ -196,29 +220,38 @@ def prov_status(prov, force=False):
 def api_prefs(b):
     """设置 →“协作”：读、改设置，带上三家能不能用。"""
     if isinstance(b.get('set'), dict):
-        cur = prefs()
         s = b['set']
-        for k in ('on', 'autoReturn'):
-            if isinstance(s.get(k), bool):
-                cur[k] = s[k]
-        if isinstance(s.get('provs'), dict):
-            for k in PROVS:
-                if isinstance(s['provs'].get(k), bool):
-                    cur['provs'][k] = s['provs'][k]
-        if s.get('perm') in ('same', 'approval-required', 'auto-accept-edits'):
-            cur['perm'] = s['perm']
-        for k, lo, hi in (('maxPer', 1, 10), ('maxAll', 1, 20), ('maxMins', 1, 240)):
-            if k in s:
-                try:
-                    v = int(s[k])
-                except (TypeError, ValueError):
-                    raise ValueError('请填 %d 到 %d 之间的整数' % (lo, hi))
-                if not lo <= v <= hi:
-                    raise ValueError('请填 %d 到 %d 之间的整数' % (lo, hi))
-                cur[k] = v
-        was = prefs()['on']
+        updates = s.get('modelPolicies', {})
+        if not isinstance(updates, dict) or any(k not in PROVS for k in updates):
+            raise ValueError('模型设置的提供方无效。')
+        policies = {k: model_policy(v) for k, v in updates.items()}
+        for k, policy in policies.items():
+            _, err = policy_models(k, policy)
+            if err:
+                raise ValueError(err)
         with NS['G']:
             c = NS['load_conf']()
+            cur = prefs(c)
+            was = cur['on']
+            cur['modelPolicies'].update(policies)
+            for k in ('on', 'autoReturn'):
+                if isinstance(s.get(k), bool):
+                    cur[k] = s[k]
+            if isinstance(s.get('provs'), dict):
+                for k in PROVS:
+                    if isinstance(s['provs'].get(k), bool):
+                        cur['provs'][k] = s['provs'][k]
+            if s.get('perm') in ('same', 'approval-required', 'auto-accept-edits'):
+                cur['perm'] = s['perm']
+            for k, lo, hi in (('maxPer', 1, 10), ('maxAll', 1, 20), ('maxMins', 1, 240)):
+                if k in s:
+                    try:
+                        v = int(s[k])
+                    except (TypeError, ValueError):
+                        raise ValueError('请填 %d 到 %d 之间的整数' % (lo, hi))
+                    if not lo <= v <= hi:
+                        raise ValueError('请填 %d 到 %d 之间的整数' % (lo, hi))
+                    cur[k] = v
             c['collab'] = cur
             NS['save_conf'](c)
         log('设置已改', json.dumps(cur, ensure_ascii=False))
@@ -317,7 +350,7 @@ INSTRUCTIONS = """## Claude Workbench orchestration (cwb)
 Ordinary coding tasks need no cwb tools.
 
 - Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude `Agent`, foreground or `run_in_background:true`; Codex `spawn_agent`, then wait). Use `delegate_task` for another provider's model, user-asked settings, or `delegate_task` by name. A native type on another provider's model counts too. Claude background agent on your own provider and model: a background `Agent`, not `delegate_task`. Codex background agent: `delegate_task`.
-- Call `orchestrator_capabilities` once per thread, before the first `delegate_task`. Again only after an error or a user-named provider change. Settings go in `target.options`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs.
+- Call `orchestrator_capabilities` once per thread, before the first `delegate_task`. Again only after an error or a user-named provider change. Omit target.model and effort for CLI or fixed defaults unless requested. Only choose among permitted models. Settings go in `target.options`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs.
 - Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections). Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, `task_cancel` the extras. Start no replacement.
 - Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with `task_cancel`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.
@@ -343,7 +376,7 @@ _TARGET = {'type': 'object', 'properties': {
 }, 'additionalProperties': False}
 TOOLS = [
     {'name': 'orchestrator_capabilities', 'title': 'Get orchestration capabilities',
-     'description': 'List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.',
+     'description': 'List providers, permitted models, options, and runtime modes for `delegate_task`. `search` finds other permitted models.',
      'inputSchema': {'type': 'object', 'properties': {
          'search': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Match model ids and labels. Replaces the short list.'}},
          'additionalProperties': False},
@@ -566,8 +599,12 @@ def reconcile():
 # ================================================================ 提供方信息（capabilities）
 def claude_models():
     ml = NS['model_list']()
+    default = NS['cli_default_model']()
     efforts = list(NS['EFFORTS'])
-    return [{'id': m['id'], 'label': m['label'], 'efforts': efforts, 'isDefault': i == 0} for i, m in enumerate(ml.get('list') or [])]
+    rows = [{'id': m['id'], 'label': m['label'], 'efforts': efforts, 'isDefault': m['id'] == default} for m in ml['list']]
+    if default and not any(m['isDefault'] for m in rows):
+        rows.append({'id': default, 'label': default, 'efforts': efforts, 'isDefault': True})
+    return rows
 
 
 def provider_models(prov):
@@ -577,19 +614,85 @@ def provider_models(prov):
     if not a:
         return [], '没有这个提供方'
     try:
-        d = a.models()
+        # CC Switch 可在两次委派之间切换配置，不能沿用普通模型菜单的十分钟缓存。
+        d = a.models(refresh=True) if prov == 'codex' else a.models()
     except Exception as e:
         return [], str(e)
     if prov == 'codex':
-        lst = [{'id': m['id'], 'label': m.get('label') or m['id'], 'efforts': m.get('efforts') or [], 'isDefault': bool(m.get('isDefault')),
-                'defaultEffort': m.get('defaultEffort') or ''} for m in d.get('models') or [] if m.get('id')]
-        lst.sort(key=lambda m: not m['isDefault'])  # 默认（推荐）模型排第一：T3 跨家委派默认用 models[0]
-        return lst, d.get('error') or ''
+        dm = d.get('cfgModel') or next((m['id'] for m in d.get('models', []) if m.get('isDefault')), '')
+        lst = []
+        for m in d.get('models', []):
+            if not m.get('id'):
+                continue
+            default = m['id'] == dm
+            effort = d.get('cfgEffort') if default else None
+            lst.append({'id': m['id'], 'label': m.get('label') or m['id'], 'efforts': m.get('efforts') or [],
+                        'isDefault': default, 'defaultEffort': effort or m.get('defaultEffort') or ''})
+        return lst, d.get('error') or d.get('cfgError') or ''
     effs = [e['id'] for e in d.get('efforts') or [] if e.get('id')]
     dm = d.get('defaultModel') or ''
-    lst = [{'id': m['id'], 'label': m.get('label') or m['id'], 'efforts': effs, 'isDefault': m['id'] == dm} for m in d.get('models') or [] if m.get('id')]
-    lst.sort(key=lambda m: not m['isDefault'])
+    lst = [{'id': m['id'], 'label': m.get('label') or m['id'], 'efforts': effs, 'isDefault': m['id'] == dm,
+            'defaultEffort': d.get('defaultEffort') or ''} for m in d.get('models') or [] if m.get('id')]
     return lst, d.get('error') or ''
+
+
+def api_models(b):
+    """只在展开提供方设置时加载完整目录，不受 MCP 展示上限或当前允许列表影响。"""
+    prov = b.get('prov')
+    if prov not in PROVS:
+        raise ValueError('没有这个提供方')
+    models, err = provider_models(prov)
+    return {'models': models, 'error': err}
+
+
+def policy_models(prov, policy):
+    """发现、授权预览、委派和手动复核共用。先核对策略，再搜索和截断。"""
+    models, err = provider_models(prov)
+    if err:
+        return [], err
+    mode, allow, effort = policy['mode'], policy['allow'], policy['effort']
+    if mode == 'invalid':
+        return [], f'请重新设置 {LABEL[prov]} 的协作模型。'
+    if mode == 'cli':
+        models = [m for m in models if m.get('isDefault')][:1]
+        if not models:
+            return [], f'{LABEL[prov]} 的 CLI 默认模型不在可用目录中，请检查 CLI 配置或指定固定模型。'
+    elif mode == 'fixed':
+        models = [m for m in models if m['id'] == policy['model']]
+        if not models:
+            return [], f'{LABEL[prov]} 的固定模型 {policy["model"]} 不可用，请修改协作设置。'
+    if allow and mode == 'cli' and models[0]['id'] not in allow:
+        return [], f'{LABEL[prov]} 默认模型 {models[0]["id"]} 不在允许列表中，请修改协作设置。'
+    if allow:
+        models = [m for m in models if m['id'] in allow]
+    if not models:
+        return [], f'{LABEL[prov]} 没有符合允许列表的可用模型，请检查协作设置。'
+    if effort:
+        if effort not in models[0].get('efforts', []):
+            return [], f'{models[0]["id"]} 不支持推理强度 {effort}，请修改协作设置。'
+        models = [dict(models[0], efforts=[effort], defaultEffort=effort)]
+    return sorted(models, key=lambda m: not m.get('isDefault')), ''
+
+
+def select_model(prov, pf, target, inherited=''):
+    policy = pf['modelPolicies'][prov]
+    models, err = policy_models(prov, policy)
+    if err:
+        raise Fail('model_unavailable', err)
+    by_id = {m['id']: m for m in models}
+    model = target.get('model') or (inherited if inherited in by_id else models[0]['id'])
+    if not isinstance(model, str) or model not in by_id:
+        ids = ', '.join(m['id'] for m in models[:LISTED_MODEL_LIMIT])
+        raise Fail('model_unavailable', f'{LABEL[prov]} 的模型 {model} 不可用或未获允许。可选：{ids}。')
+    opts = norm_options(target.get('options')) or {}
+    bad = [k for k in opts if k != 'effort']
+    if bad:
+        raise Fail('invalid_request', f'不认识的选项 {", ".join(bad)}；只支持 effort。')
+    effort = str(opts.get('effort') or policy['effort']) or None
+    choices = by_id[model].get('efforts')
+    if effort and choices and effort not in choices:
+        raise Fail('invalid_request', f'模型 {model} 的 effort 只能是：{", ".join(choices)}。')
+    return model, effort
 
 
 def supported_modes(prov):
@@ -691,7 +794,8 @@ def capabilities(sid, inp):
     out = []
     for p in PROVS:
         cons = constraints(p, pf)
-        models, err = provider_models(p) if not cons else ([], '')
+        policy = pf['modelPolicies'][p]
+        models, err = policy_models(p, policy) if not cons else ([], '')
         if err and not models:
             cons.append(err)
 
@@ -700,7 +804,7 @@ def capabilities(sid, inp):
             return all(t in s for t in terms)
         cand = [m for m in models if hit(m)] if terms else models
         listed = cand[:LISTED_MODEL_LIMIT]
-        ent = {'providerInstanceId': p, 'driverKind': DRIVER[p], 'displayName': LABEL[p],
+        ent = {'providerInstanceId': p, 'driverKind': DRIVER[p], 'displayName': LABEL[p], 'modelPolicy': policy['mode'],
                'models': [dict({'id': m['id']}, **({'label': m['label']} if m.get('label') and m['label'].lower() != m['id'].lower() else {}),
                                **({'options': [{'id': 'effort', 'values': m['efforts'], **({'default': m['defaultEffort']} if m.get('defaultEffort') else {})}]}
                                   if m.get('efforts') else {})) for m in listed],
@@ -775,9 +879,7 @@ def norm_options(o):
     raise Fail('invalid_request', 'target.options 格式不对。')
 
 
-def resolve_target(sid, inp, pf):
-    prov, rt, im, pmodel = parent_info(sid)
-    tg = norm_target(inp.get('target'))
+def target_provider(prov, tg):
     want = tg.get('providerInstanceId')
     if not want and tg.get('driverKind'):
         want = next((k for k, v in DRIVER.items() if v == tg['driverKind'] or k == tg['driverKind']), None)
@@ -786,27 +888,17 @@ def resolve_target(sid, inp, pf):
     want = want or prov
     if want not in PROVS:
         raise Fail('provider_unavailable', f'没有 {want} 这一家；可选 {", ".join(PROVS)}。')
+    return want
+
+
+def resolve_target(sid, inp, pf):
+    prov, rt, im, pmodel = parent_info(sid)
+    tg = norm_target(inp.get('target'))
+    want = target_provider(prov, tg)
     cons = constraints(want, pf)
     if cons:
         raise Fail('provider_unavailable', f'{LABEL[want]} 不能接子任务：{" ".join(cons)}')
-    models, err = provider_models(want)
-    model = tg.get('model')
-    if model:
-        if models and not any(m['id'] == model for m in models):
-            ids = ', '.join(m['id'] for m in models[:LISTED_MODEL_LIMIT])
-            raise Fail('model_unavailable', f'{LABEL[want]} 没有模型 {model}。可选：{ids}。')
-    else:
-        model = pmodel if want == prov and pmodel else (models[0]['id'] if models else '')  # T3：同一家继承父对话的模型，别家用它的第一个（推荐）模型
-    opts = norm_options(tg.get('options'))
-    effort = None
-    if opts:
-        bad = [k for k in opts if k != 'effort']
-        if bad:
-            raise Fail('invalid_request', f'不认识的选项 {", ".join(bad)}；只支持 effort。')
-        effort = str(opts.get('effort') or '') or None
-        m = next((x for x in models if x['id'] == model), None)
-        if effort and m and m.get('efforts') and effort not in m['efforts']:
-            raise Fail('invalid_request', f'模型 {model} 的 effort 只能是：{", ".join(m["efforts"])}。')
+    model, effort = select_model(want, pf, tg, pmodel if want == prov else '')
     return want, model, effort, rt, im
 
 
@@ -1658,8 +1750,11 @@ def preview(sid, ti):
         pf = prefs()
         tg = norm_target(ti.get('target'))
         prov, rt, im, pmodel = parent_info(sid)
-        want = tg.get('providerInstanceId') or prov
-        model = tg.get('model') or (pmodel if want == prov else (provider_models(want)[0][:1] or [{}])[0].get('id', ''))
+        want = target_provider(prov, tg)
+        try:
+            model, _ = select_model(want, pf, tg, pmodel if want == prov else '')
+        except Fail as e:
+            model = e.message
         mode = ceiling(rt, pf)
         try:
             mode = resolve_runtime_mode(mode, ti.get('runtimeMode') if ti.get('runtimeMode') not in (None, 'inherit') else None, supported_modes(want))
@@ -1806,12 +1901,14 @@ def api_review(b):
     refuse, q = quota_of(prov)
     if refuse:
         raise ValueError(refuse.split('。')[0] + '。')
-    models, _ = provider_models(prov)
     pprov, prt, _, pmodel = parent_info(sid)
-    model = pmodel if prov == pprov and pmodel else (models[0]['id'] if models else '')
+    try:
+        model, effort = select_model(prov, pf, {}, pmodel if prov == pprov else '')
+    except Fail as e:
+        raise ValueError(e.message)
     anchor = b.get('uuid') or b.get('uid') or ''
     t = {'id': 'task_' + uuid.uuid4().hex[:16], 'parent': sid, 'parentProv': pprov, 'child': '', 'childProv': prov, 'model': model,
-         'effort': None, 'title': '复核这一轮改动', 'task': text, 'role': 'review', 'runtimeMode': 'approval-required',
+         'effort': effort, 'title': '复核这一轮改动', 'task': text, 'role': 'review', 'runtimeMode': 'approval-required',
          'interactionMode': 'default', 'origin': 'manual', 'createdAt': now_ms(), 'status': 'starting', 'x3': None, 'delivery': 'none',
          'quotaUnknown': q is None, 'clientRequestId': None, 'anchor': anchor}
     try:
@@ -1987,7 +2084,7 @@ def wrap_api(ns):
         return res
     if o_ua:
         API['ua-check'] = ua_check
-    API.update({'collab-prefs': api_prefs, 'collab-tasks': api_tasks, 'collab-stop': api_stop_task, 'collab-deliver': api_deliver,
+    API.update({'collab-prefs': api_prefs, 'collab-models': api_models, 'collab-tasks': api_tasks, 'collab-stop': api_stop_task, 'collab-deliver': api_deliver,
                 'collab-review': api_review, 'collab-kids': lambda b: {'n': len(running_kids(b.get('sid') or ''))},
                 'collab-cascade': lambda b: {'n': cascade(b.get('sid') or '')}})
 

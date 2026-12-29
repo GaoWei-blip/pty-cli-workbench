@@ -343,8 +343,8 @@ class CodexAdapter(core.Adapter):
                     self.cfg_model = str(cfg.get('model') or '')
                     self.cfg_provider = str(cfg.get('model_provider') or '')
                     out['cfgEffort'] = str(cfg.get('model_reasoning_effort') or '')
-                except Exception:
-                    pass
+                except Exception as e:
+                    out['cfgError'] = 'Codex 的默认模型配置读不出来：' + str(e)
                 lst = []
                 for m in data:
                     if m.get('hidden'):

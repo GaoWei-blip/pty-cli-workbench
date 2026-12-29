@@ -920,7 +920,7 @@ async function rAiHub() {
 
 const RENDER = {general: rGeneral, notify: rNotify, chat: rChat, usage: rUsage, ext: rExt, gateway: rGateway, aiHub: rAiHub, about: rAbout};
 /* 第十五轮 F2：ux-l.js 往设置里加“记忆与指令”分区、往“通用”里加行，复用这里的小部件 */
-C.sj = {SECS, RENDER, head, row, seg, sw, setSw, bind, errBox, fmtTok, setPref, pref, close, isOpen, body: () => body, gen: () => gen};
+C.sj = {SECS, RENDER, head, row, sel, seg, sw, setSw, bind, errBox, fmtTok, setPref, pref, close, isOpen, body: () => body, gen: () => gen};
 
 /* ================= 原生 App：拖动窗口、双击标题区 ================= */
 /* [data-drag] 区域里按下（目标不在按钮、输入框、链接、[data-nodrag] 内）：交给外壳 performDrag；双击按系统设置缩放或最小化 */

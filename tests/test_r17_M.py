@@ -27,6 +27,7 @@ BASE = os.path.join(os.path.dirname(ROOT), 'base')
 sys.path.insert(0, ROOT)
 import server as S  # noqa: E402
 import providers as PV  # noqa: E402
+import prov_codex as PC  # noqa: E402
 import collab as CB  # noqa: E402
 import hook_wait as HW  # noqa: E402
 
@@ -430,6 +431,83 @@ def t_delegate_rules():
     finally:
         CB.spawn, CB.QH = osp, oqh
         restore()
+        set_prefs(on=False)
+
+
+def t_model_policies():
+    reset()
+    sid = str(uuid.uuid4())
+    FakeRunner(sid, mode='manual mode')
+    old = PV.ADAPTERS['codex'], CB.spawn, CB.QH, CB.prov_status, CB.review_text
+    adapter = PC.CodexAdapter()
+    catalog = [{'model': f'm{i}', 'isDefault': i == 1, 'supportedReasoningEfforts': [{'reasoningEffort': 'low'}, {'reasoningEffort': 'high'}]}
+               for i in range(1, 34)]
+    config = {'model': 'm33', 'model_reasoning_effort': 'high'}
+
+    def request(method, args, timeout):
+        if method == 'model/list':
+            return {'data': catalog}
+        if method == 'config/read':
+            if not config:
+                raise ValueError('配置暂时不可读')
+            return {'config': config}
+        raise AssertionError(method)
+
+    adapter.start_proc = lambda: types.SimpleNamespace(request=request)
+    PV.ADAPTERS['codex'], CB.spawn, CB.QH = adapter, fake_spawn, None
+    CB.prov_status = lambda p, force=False: {'installed': True, 'ok': True}
+    CB.review_text = lambda sid, b: 'review'
+
+    def save(**kw):
+        return CB.api_prefs({'set': {'modelPolicies': {'codex': kw}}})
+
+    def caps(search=''):
+        return next(x for x in CB.capabilities(sid, {'search': search})['providers'] if x['providerInstanceId'] == 'codex')
+
+    def target(**kw):
+        return CB.resolve_target(sid, {'target': dict(kw, providerInstanceId='codex')}, CB.prefs())[1:3]
+
+    try:
+        S.save_conf({'folders': [], 'collab': {'on': True, 'provs': {'claude': False, 'agy': False}}})
+        check(len(S.API['collab-models']({'prov': 'codex'})['models']) == 33, '模型设置读完整目录，不截前 8 个')
+        shown = caps()['models']
+        check([m['id'] for m in shown] == ['m33'] and shown[0]['options'][0]['default'] == 'high',
+              '旧设置默认跟随 CLI：第 33 个配置模型优先于目录标记，带上默认推理强度')
+        check(target()[0] == 'm33' and not caps('m1')['models'], '自动选择和搜索遵循 CLI 策略')
+        expect_fail(lambda: target(model='m1'), 'model_unavailable', '父智能体显式指定其他模型不能绕过策略')
+        config['model'] = 'm32'
+        check(target()[0] == 'm32', 'CLI 切换模型后下一次委派即更新，不等十分钟缓存')
+        save(mode='fixed', model='m3', effort='low', allow=['m3', 'm5'])
+        CB.api_prefs({'set': {'maxAll': 6}})
+        task = {'task': 'review', 'target': {'providerInstanceId': 'codex'}}
+        check(CB.preview(sid, task)['model'] == 'm3' and CB.delegate(sid, task)['model'] == 'm3' and SPAWNED[-1]['effort'] == 'low',
+              '固定模型和强度保存后，授权预览、实际委派一致，其他设置不覆盖')
+        CB.api_review({'sid': sid, 'prov': 'codex'})
+        check((SPAWNED[-1]['model'], SPAWNED[-1]['effort']) == ('m3', 'low'), '手动复核也使用固定模型和强度')
+        expect_fail(lambda: target(options={'effort': 'high'}), 'invalid_request', '不能覆盖固定推理强度')
+        expect_fail(lambda: target(model='m5'), 'model_unavailable', '白名单内的其他模型也不能覆盖固定模型')
+        for invalid in [dict(mode='fixed', model='m3', allow=['m5']), dict(mode='agent', allow='m5'),
+                        dict(mode='fixed', model='gone'), dict(mode='cli', effort='impossible')]:
+            try:
+                save(**invalid)
+                check(False, '无效策略应拒绝保存')
+            except ValueError:
+                check(target() == ('m3', 'low'), '拒绝无效策略且保留原设置')
+        save(mode='agent', allow=['m3', 'm5'])
+        check([m['id'] for m in caps()['models']] == ['m3', 'm5'] and not caps('m32')['models'] and target(model='m5')[0] == 'm5',
+              '自主选择：只列出、搜索和接受白名单模型')
+        expect_fail(lambda: target(model='m32'), 'model_unavailable', '自主选择也不能绕过白名单')
+        save(mode='agent', allow=[])
+        check(caps()['models'][0]['id'] == 'm32' and caps()['omittedModels'] == 25 and target(model='m31')[0] == 'm31',
+              '不限制时 CLI 默认置顶，未展示的模型仍可指定')
+        save(mode='cli', allow=['m32'])
+        config['model'] = 'm33'
+        check(not caps()['canRunChildTask'], 'CLI 默认切到白名单外时明确禁止委派')
+        expect_fail(target, 'model_unavailable', '禁止切换到其他模型兜底')
+        config.clear()
+        check('配置暂时不可读' in caps()['constraints'][0], '配置读取失败时不使用过期配置或目录第一项')
+    finally:
+        PV.ADAPTERS['codex'], CB.spawn, CB.QH, CB.prov_status, CB.review_text = old
         set_prefs(on=False)
 
 
@@ -1136,7 +1214,7 @@ def t_redline_and_hooks():
 
 
 def main():
-    for f in (t_args_identical, t_claude_args_file, t_mcp_http, t_delegate_rules, t_status_x3, t_wake, t_hook_wait, t_codex_hooks, t_auto_allow, t_agy_full_access, t_review_fixes,
+    for f in (t_args_identical, t_claude_args_file, t_mcp_http, t_delegate_rules, t_model_policies, t_status_x3, t_wake, t_hook_wait, t_codex_hooks, t_auto_allow, t_agy_full_access, t_review_fixes,
               t_sys_note_and_wrappers, t_review_text, t_reconcile, t_redline_and_hooks):
         try:
             f()

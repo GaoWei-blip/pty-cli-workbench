@@ -425,6 +425,70 @@ if (sj) {
   }
   const live = g => g === sj.gen() && sj.body() && sj.body().dataset.sec === 'collab';
   const PERM = [['same', '和父对话一样'], ['auto-accept-edits', '自动改文件'], ['approval-required', '每步确认']];
+  const MODES = [['cli', '跟随 CLI 默认'], ['fixed', '固定模型'], ['agent', '智能体自主选择']];
+  function modelSummary(policy) {
+    const label = policy.model || MODES.find(([v]) => v === policy.mode)?.[1] || '重新设置模型';
+    return [label, policy.effort, policy.allow.length ? `允许 ${policy.allow.length} 个` : ''].filter(Boolean).join(' · ');
+  }
+  function providerRow(x, p) {
+    const usable = x.installed && x.ok, policy = p.modelPolicies?.[x.id];
+    const summary = policy && esc(modelSummary(policy));
+    const btn = usable && policy ? `<button type="button" class="sj-btn w-model-btn" data-models="${x.id}" aria-expanded="false" aria-label="${esc(x.label)} 模型设置" title="${summary}">${summary} ▾</button>` : '';
+    return sj.row(esc(x.label), btn + sj.sw('pv_' + x.id, p.provs[x.id] && usable, !usable, x.label),
+      usable ? '' : esc(x.hint || '不能用')) + `<div class="w-models" hidden></div>`;
+  }
+  async function editModels(btn, policy, save) {
+    const panel = btn.closest('.sj-row').nextElementSibling;
+    const close = () => { panel.hidden = true; panel.replaceChildren(); btn.setAttribute('aria-expanded', 'false'); btn.focus(); };
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    panel.innerHTML = '<div class="sj-empty">读取模型…</div>';
+    const prov = btn.dataset.models, d = await call('collab-models', {prov});
+    if (!panel.isConnected || panel.hidden) return;
+    const models = d.models || [];
+    if (d.error || !models.length) {
+      panel.innerHTML = sj.errBox(d.error || '没有可用模型', true);
+      sj.bind(panel, {}, {retry: () => { close(); btn.click(); }});
+      return;
+    }
+    const cli = models.find(m => m.isDefault), ids = new Set(models.map(m => m.id));
+    const choices = [...ids].map(id => [id, id]);
+    let mode = policy.mode === 'invalid' ? 'cli' : policy.mode;
+    let fixed = policy.model || cli?.id || models[0].id, effort = policy.effort;
+    let limited = policy.allow.length > 0;
+    const allowed = new Set(policy.allow);
+    if (!ids.has(fixed)) choices.unshift([fixed, `${fixed}（不可用）`]);
+    function paint() {
+      const current = mode === 'fixed' ? models.find(m => m.id === fixed) : cli;
+      const levels = current?.efforts || [];
+      const hint = mode === 'cli' ? `当前：${cli?.id || '未找到默认模型'}` : mode === 'agent' ? '由父智能体在允许的模型中选择' : '所有委派和手动复核都使用指定模型';
+      const levelLabel = current?.defaultEffort ? `默认（${current.defaultEffort}）` : '默认';
+      const levelOptions = [['', levelLabel], ...levels.map(v => [v, v])];
+      if (effort && !levels.includes(effort)) levelOptions.push([effort, `${effort}（不可用）`]);
+      panel.innerHTML = sj.row('模型策略', sj.sel('strategy', MODES, mode, '模型策略'), esc(hint)) +
+        (mode === 'fixed' ? sj.row('固定模型', sj.sel('fixed', choices, fixed, '固定模型')) : '') +
+        (mode !== 'agent' && levelOptions.length > 1 ? sj.row('推理强度', sj.sel('effort', levelOptions, effort, '推理强度')) : '') +
+        sj.row('限制可用模型', sj.sw('limited', limited, false, '限制可用模型'), limited ? '仅允许勾选的模型，默认或固定模型也须勾选' : '不额外限制模型范围') +
+        (limited ? '<div class="w-allow">' + [...new Set([...ids, ...allowed])].map(id =>
+          `<label><input type="checkbox" value="${esc(id)}"${allowed.has(id) ? ' checked' : ''}>${esc(id)}${ids.has(id) ? '' : '（不可用）'}</label>`).join('') + '</div>' : '') +
+        '<div class="w-model-actions"><span role="alert"></span><button class="sj-btn" type="button" data-a="cancel">取消</button><button class="sj-btn" type="button" data-a="save">保存模型设置</button></div>';
+      sj.bind(panel, {
+        strategy: v => { mode = v; effort = ''; paint(); },
+        fixed: v => { fixed = v; effort = ''; paint(); },
+        effort: v => { effort = v; },
+        limited: v => { limited = v; if (v && !allowed.size && current) allowed.add(current.id); paint(); }
+      }, {cancel: close, save: async (_, button) => {
+        const alert = panel.querySelector('[role=alert]');
+        if (limited && !allowed.size) { alert.textContent = '请至少选择一个模型'; return; }
+        button.disabled = true;
+        const error = await save({modelPolicies: {[prov]: {mode, model: fixed, effort, allow: limited ? [...allowed] : []}}});
+        if (error) { alert.textContent = error; button.disabled = false; }
+        else if (btn.isConnected) close();
+      }});
+      panel.querySelectorAll('.w-allow input').forEach(el => el.onchange = () => el.checked ? allowed.add(el.value) : allowed.delete(el.value));
+    }
+    paint();
+  }
   async function render() {
     const b = sj.body(), g = sj.gen();
     b.innerHTML = sj.head('协作', '让对话里的智能体把子任务交给 Claude、Codex 或 Antigravity') + '<div class="w-set"><div class="sj-empty">读取中…</div></div>';
@@ -439,8 +503,7 @@ if (sj) {
     W.provs = ps; W.provT = Date.now(); W.prefs = p;
     const num = (k, v, lo, hi, unit) => `<span class="w-num"><input type="number" class="sj-in w-in" data-n="${k}" min="${lo}" max="${hi}" value="${v}">${unit ? `<span>${unit}</span>` : ''}</span>`;
     box.innerHTML = '<div class="sj-grp">' + sj.row('协作', sj.sw('on', p.on, false, '协作'), '打开后，新开或重启的对话可以委派子任务；关着时和平常完全一样') + '</div>' +
-      '<div class="w-gh2">能派给谁</div><div class="sj-grp">' + ps.map(x => sj.row(esc(x.label), sj.sw('pv_' + x.id, p.provs[x.id] && x.installed && x.ok, !(x.installed && x.ok), x.label),
-        x.installed && x.ok ? '' : esc(x.hint || '不能用'))).join('') + '</div>' +
+      '<div class="w-gh2">能派给谁</div><div class="sj-grp">' + ps.map(x => providerRow(x, p)).join('') + '</div>' +
       '<div class="w-gh2">子任务</div><div class="sj-grp">' +
       sj.row('权限', sj.seg('perm', PERM, p.perm, '子任务权限'), '永远不高于父对话') +
       sj.row('同时进行', `<span class="w-nums">每个对话 ${num('maxPer', p.maxPer, 1, 10, '个')}全部 ${num('maxAll', p.maxAll, 1, 20, '个')}</span>`) +
@@ -449,12 +512,20 @@ if (sj) {
     const save = async set => {
       const x = await call('collab-prefs', {set});
       if (!live(g)) return;
-      if (x.error) { toast(x.error); draw(g); return; }
-      draw(g, x);
+      if (x.error) { if (set.modelPolicies) return x.error; toast(x.error); draw(g); return; }
+      if (!box.querySelector('.w-models:not([hidden])')) { draw(g, x); return; }
+      // 不重绘整个面板，以免丢掉另一家尚未保存的模型选择。
+      W.prefs = x.prefs; p.modelPolicies = x.prefs.modelPolicies;
+      for (const id of Object.keys(set.modelPolicies || {})) {
+        const btn = box.querySelector(`[data-models="${id}"]`);
+        btn.title = modelSummary(p.modelPolicies[id]);
+        btn.textContent = btn.title + ' ▾';
+      }
     };
     const map = {on: v => save({on: v}), autoReturn: v => save({autoReturn: v}), perm: v => save({perm: v})};
     ps.forEach(x => { map['pv_' + x.id] = v => save({provs: {[x.id]: v}}); });
     sj.bind(box, map);
+    box.querySelectorAll('[data-models]').forEach(btn => btn.onclick = () => editModels(btn, p.modelPolicies[btn.dataset.models], save));
     box.querySelectorAll('input[data-n]').forEach(inp => inp.onchange = () => save({[inp.dataset.n]: inp.value}));
   }
   sj.RENDER.collab = render;

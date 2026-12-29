@@ -1,5 +1,6 @@
 """AI-HUB 设置页宿主管理接口的窄契约；测试不启动真实 Node 宿主。"""
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +16,22 @@ import remote
 class AiHubControlTest(unittest.TestCase):
     def setUp(self):
         AH.NS = {'ROOT': ROOT, 'PORT': 47821, 'API': {}, 'log': lambda *args: None}
+
+    def make_plugin(self, parent, bridge=True):
+        plugin = os.path.join(parent, 'dsh-mobile-plugin')
+        os.makedirs(plugin)
+        files = ['host.js', 'package.json']
+        if bridge:
+            os.makedirs(os.path.join(plugin, 'lib/mobile/workbench'))
+            files.extend(['lib/mobile/workbench/config.js', 'lib/mobile/workbench/proxy.js'])
+        for name in files:
+            open(os.path.join(plugin, name), 'w').close()
+        return plugin
+
+    def copy_start_script(self, root):
+        directory = os.path.join(root, 'ai_hub')
+        os.makedirs(directory)
+        return shutil.copy(os.path.join(ROOT, 'ai_hub', 'start.sh'), directory)
 
     def test_setup_registers_only_three_local_endpoints(self):
         AH.setup(AH.NS)
@@ -81,6 +98,29 @@ class AiHubControlTest(unittest.TestCase):
                     AH.api_stop({})
             self.assertNotIn('sensitive-output', str(caught.exception))
 
+    def test_non_utf8_script_output_does_not_mask_exit_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            AH.NS['ROOT'] = root
+            os.makedirs(os.path.join(root, 'ai_hub'))
+            path = os.path.join(root, 'ai_hub', 'stop.sh')
+            with open(path, 'w') as script:
+                script.write("#!/bin/sh\nprintf '\\343' >&2\nexit 1\n")
+            os.chmod(path, 0o755)
+            with self.assertRaisesRegex(ValueError, 'AI-HUB 宿主操作失败'):
+                AH.api_stop({})
+
+    def test_missing_bridge_reports_required_branch(self):
+        with tempfile.TemporaryDirectory() as root:
+            plugin = self.make_plugin(root, bridge=False)
+            env = dict(os.environ, AI_HUB_PLUGIN_DIR=plugin, AI_HUB_PIDFILE=os.path.join(root, 'host.pid'))
+            script = self.copy_start_script(root)
+            with self.subTest(source='shell'):
+                result = subprocess.run([script], env=env, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('pty-bridge', result.stderr.decode('utf-8'))
+            with self.subTest(source='settings'), self.assertRaisesRegex(ValueError, 'pty-bridge'):
+                AH.preflight_start(env)
+
     def test_start_preflight_reports_missing_plugin_and_pnpm(self):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, 'pty-cli-workbench')
@@ -91,10 +131,7 @@ class AiHubControlTest(unittest.TestCase):
                     AH.api_start({})
             self.assertIn('dsh-mobile-plugin', str(missing_plugin.exception))
 
-            plugin = os.path.join(parent, 'dsh-mobile-plugin')
-            os.makedirs(plugin)
-            open(os.path.join(plugin, 'host.js'), 'w').close()
-            open(os.path.join(plugin, 'package.json'), 'w').close()
+            self.make_plugin(parent)
             with mock.patch.object(AH, 'status', return_value={'ready': False}), \
                     mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True), \
                     mock.patch.object(AH.shutil, 'which', side_effect=lambda cmd, path=None: '/opt/homebrew/bin/node' if cmd == 'node' else None):
@@ -115,10 +152,7 @@ class AiHubControlTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as parent:
             root = os.path.join(parent, 'pty-cli-workbench')
             os.makedirs(os.path.join(root, 'ai_hub'))
-            plugin = os.path.join(parent, 'dsh-mobile-plugin')
-            os.makedirs(plugin)
-            open(os.path.join(plugin, 'host.js'), 'w').close()
-            open(os.path.join(plugin, 'package.json'), 'w').close()
+            self.make_plugin(parent)
             AH.NS['ROOT'] = root
             seen = []
 
@@ -151,11 +185,15 @@ class AiHubControlTest(unittest.TestCase):
                         with open(path, 'w') as f:
                             f.write(content)
                         os.chmod(path, 0o755)
-                    plugin = os.path.join(root, 'dsh-mobile-plugin')
-                    os.makedirs(os.path.join(plugin, 'lib/mobile/workbench'))
-                    for file in ('host.js', 'package.json', 'lib/mobile/workbench/config.js', 'lib/mobile/workbench/proxy.js'):
-                        open(os.path.join(plugin, file), 'w').close()
+                    plugin = self.make_plugin(root)
                     path_env = fake + ':/usr/bin:/bin'
+                    if args == ['--offline']:
+                        compatible = os.path.join(root, '.nvm/versions/node/v26.13.0/bin')
+                        os.makedirs(compatible)
+                        os.rename(os.path.join(fake, 'node'), os.path.join(compatible, 'node'))
+                        with open(os.path.join(fake, 'node'), 'w') as old:
+                            old.write('#!/bin/sh\nexit 1\n')
+                        os.chmod(os.path.join(fake, 'node'), 0o755)
                     if not args:  # macOS 原生 App 没有加载用户 shell 的 PATH
                         nvm = os.path.join(root, '.nvm')
                         os.makedirs(os.path.join(nvm, 'alias'))
@@ -167,7 +205,7 @@ class AiHubControlTest(unittest.TestCase):
                             os.rename(os.path.join(fake, tool), os.path.join(root, directory, tool))
                         AH.preflight_start({'HOME': root, 'PATH': path_env, 'AI_HUB_PLUGIN_DIR': plugin})
                     result = subprocess.run(
-                        [os.path.join(ROOT, 'ai_hub', 'start.sh'), *args],
+                        [self.copy_start_script(root), *args],
                         capture_output=True, text=True, timeout=10,
                         env=dict(HOME=root, PATH=path_env, FAKE_LOG=log, AI_HUB_PLUGIN_DIR=plugin,
                                  AI_HUB_PIDFILE=os.path.join(root, 'host.pid'), AI_HUB_DSH_HOME=os.path.join(root, 'dsh')),

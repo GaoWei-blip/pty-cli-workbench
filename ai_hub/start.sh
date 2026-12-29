@@ -44,18 +44,29 @@ fi
 install_deps() {
   pnpm --dir "$1" install --ignore-scripts "$2" 2>&1 | tee -a "$RUN/host.log"
 }
-if ! command -v node >/dev/null; then
-  echo "找不到 Node.js，请检查安装路径" | tee -a "$RUN/host.log" >&2
-  exit 1
-fi
 if [ ! -f "$PLUGIN_DIR/host.js" ] || [ ! -f "$PLUGIN_DIR/package.json" ]; then
   echo "找不到 dsh-mobile-plugin：$PLUGIN_DIR" | tee -a "$RUN/host.log" >&2
   echo "可设置 AI_HUB_PLUGIN_DIR=/path/to/dsh-mobile-plugin" >&2
   exit 1
 fi
 if [ ! -f "$PLUGIN_DIR/lib/mobile/workbench/proxy.js" ] || [ ! -f "$PLUGIN_DIR/lib/mobile/workbench/config.js" ]; then
-  echo "缺少工作台桥接文件：$PLUGIN_DIR。请切换至 pty-bridge 分支，或用 AI_HUB_PLUGIN_DIR 指向带桥接的插件目录。" | tee -a "$RUN/host.log" >&2
+  echo "缺少工作台桥接文件：${PLUGIN_DIR}。请切换至 pty-bridge 分支，或用 AI_HUB_PLUGIN_DIR 指向带桥接的插件目录。" | tee -a "$RUN/host.log" >&2
   exit 1
+fi
+node_supports_dsh() {
+  "$1" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'
+}
+if ! command -v node >/dev/null || ! node_supports_dsh node; then
+  for candidate in "${NVM_DIR:-$HOME/.nvm}"/versions/node/v*/bin/node; do
+    if [ -x "$candidate" ] && node_supports_dsh "$candidate"; then
+      export PATH="${candidate%/node}:$PATH"
+      break
+    fi
+  done
+  if ! command -v node >/dev/null || ! node_supports_dsh node; then
+    echo "AI-HUB 需要 Node.js 24.9.0 或更高版本，请检查 PATH 或 nvm" | tee -a "$RUN/host.log" >&2
+    exit 1
+  fi
 fi
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "需要先安装 pnpm" | tee -a "$RUN/host.log" >&2

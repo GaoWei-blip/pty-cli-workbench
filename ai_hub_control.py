@@ -83,6 +83,9 @@ def preflight_start(env):
     )
     if not (os.path.isfile(os.path.join(plugin_dir, 'host.js')) and os.path.isfile(os.path.join(plugin_dir, 'package.json'))):
         raise ValueError('找不到 AI-HUB 插件目录 dsh-mobile-plugin（默认应与工作台同级，或设置 AI_HUB_PLUGIN_DIR）')
+    if not all(os.path.isfile(os.path.join(plugin_dir, 'lib', 'mobile', 'workbench', name))
+               for name in ('proxy.js', 'config.js')):
+        raise ValueError('AI-HUB 缺少工作台桥接文件，请将 dsh-mobile-plugin 切换至 pty-bridge 分支')
     parts = [p for p in (env.get('PATH') or '').split(os.pathsep) if p]
     # 原生应用没有加载用户 shell 时，与 start.sh 使用相同的工具路径。
     home = env.get('HOME') or os.path.expanduser('~')
@@ -111,7 +114,8 @@ def run_script(name, timeout, env=None):
         raise ValueError('找不到 AI-HUB 启动脚本：' + name)
     env = script_env() if env is None else env
     try:
-        result = subprocess.run([path], cwd=NS['ROOT'], env=env, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run([path], cwd=NS['ROOT'], env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ValueError('AI-HUB 宿主操作超时')
     if result.returncode != 0:

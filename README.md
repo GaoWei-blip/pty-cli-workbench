@@ -281,9 +281,9 @@ python3 bin/cwb.py shot http://127.0.0.1:5173 --size 1280x800
 - **严格鉴权隔离**：手机扫一次性二维码（10 分钟有效、单次消费）完成配对，颁发 `HttpOnly + Secure + SameSite=Strict` 设备 Cookie（服务端仅存 SHA-256），默认仅允许同一 Tailscale 账号设备，支持随时在电脑端一键撤销；远程请求强制 `X-Frame-Options: DENY` 与 CSP 防点击劫持，主令牌绝不下发到远程页面，`/hook/` 与 `/mcp` 拒绝所有远程访问；
 - **移动端专属 PWA 体验**：手机访问自动启用抽屉侧栏、贴底软键盘适配输入栏、44px+ 大按钮授权卡，支持「添加到主屏幕」、下载本机文件到手机以及开启「远程开放期间防电脑空闲休眠」。
 
-### 可选：兼容现有 AI-HUB App（实验性）
+### 可选：AI-HUB 手机连接与远程电脑（实验性）
 
-如果更希望使用 AI-HUB 的原生手机界面，可在相邻目录放置 `dsh-mobile-plugin`，然后运行 `./ai_hub/start.sh`。该可选宿主复用 AI-HUB 的扫码配对、端到端加密、局域网与中转协议，把会话和审批接到当前工作台，**不需要修改 AI-HUB App**。宿主启动后也可以直接在 **设置 → AI-HUB** 管理启停并内嵌使用配对面板。详见 [`ai_hub/README.md`](./ai_hub/README.md)。
+如果更希望使用 AI-HUB 的原生手机界面，可在相邻目录放置 `dsh-mobile-plugin`，然后运行 `./ai_hub/start.sh`。该可选宿主复用 AI-HUB 的扫码配对、端到端加密、局域网与中转协议，把会话和审批接到当前工作台，**不需要修改 AI-HUB App**。在 **设置 → AI-HUB** 可管理宿主，在「手机连接」扫码，或在「远程电脑」用一次性绑定信息打开另一台电脑的工作台。电脑绑定与原有 Tailscale 访问相互独立。详见 [`ai_hub/README.md`](./ai_hub/README.md)。
 
 ---
 

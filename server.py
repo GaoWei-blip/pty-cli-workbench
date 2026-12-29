@@ -6417,7 +6417,10 @@ class Handler(BaseHTTPRequestHandler):
         if not p.startswith(STATIC_DIR + os.sep) or not os.path.isfile(p):
             return self._json(404, {})
         with open(p, 'rb') as f:
-            self._send(200, f.read(), CTYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
+            data = f.read()
+        if hasattr(self, 'desktop_id') and p == os.path.join(STATIC_DIR, 'index.html'):
+            data = data.replace(b'<html ', b'<html data-cwb-remote="ai-hub" ', 1)
+        self._send(200, data, CTYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
 
     def _sse(self):
         try:
@@ -6547,7 +6550,8 @@ def poll_loop():
             maybe_upgrade()
         if now - last_idle >= 60:
             last_idle = now
-            if not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
+            # AI-HUB 允许另一台电脑稍后连接；本地窗口关闭时仍要保留被控端。
+            if not BUS.clients and now - BUS.last_seen > IDLE_EXIT and not AH.pid_alive():
                 if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
                     # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
                     log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
@@ -6730,6 +6734,10 @@ def main():
         pass
     srv = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
     srv.daemon_threads = True
+    try:
+        RM.start_desktop(Handler)
+    except OSError as e:
+        log('AI-HUB 远程电脑入口不可用，其他访问方式不受影响：', str(e))
     tok = os.path.join(RUN_DIR, f'token-{PORT}')
     with open(os.open(tok, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
         f.write(TOKEN)

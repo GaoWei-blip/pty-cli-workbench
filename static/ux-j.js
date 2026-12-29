@@ -852,7 +852,8 @@ function showTip(target, html) {
 function hideTip() { if (tip) tip.hidden = true; }
 
 /* ---------- AI-HUB：可选原生 App 宿主与配对面板 ---------- */
-const AI = {busy: false};
+const AI = {busy: false, panel: 'phone'};
+const AI_PANEL = 'http://127.0.0.1:3080/api/relay/panel';
 function drawAiHub(st, g) {
   if (g !== gen) return;
   const ready = st && st.ready === true;
@@ -861,7 +862,10 @@ function drawAiHub(st, g) {
   const lanText = lan.enabled && lan.state === 'listening' ? `已监听 · ${lan.port || 51887}` : '未开启';
   const devices = Math.max(0, +(st && st.devices) || 0);
   const relayText = st && st.relayConfigured ? '已配置' : '未配置';
-  body.innerHTML = head('AI-HUB', '') +
+  const desktop = AI.panel === 'desktop';
+  const url = AI_PANEL + (desktop ? '/remote' : '');
+  body.innerHTML = '<div class="sj-hd"><h2>AI-HUB</h2>' +
+    seg('aiPanel', [['phone', '手机连接'], ['desktop', '远程电脑']], AI.panel, '连接方式') + '</div>' +
     '<div class="sj-ai-toolbar">' +
       `<div class="sj-ai-status" role="status"><i${ready ? ' class="on"' : ''} aria-hidden="true"></i>${stateText}</div>` +
       `<div class="sj-ai-summary"><span>局域网 ${esc(lanText)}</span><span>已配对 ${devices} 台</span><span>公网中转 ${relayText}</span></div>` +
@@ -875,10 +879,15 @@ function drawAiHub(st, g) {
       row('已配对设备', `<span>${devices}</span>`, '设备凭据由 AI-HUB 宿主独立管理') +
       row('公网中转', `<span>${relayText}</span>`, '外部线路在下方面板中配置') +
     '</div></details>' +
+    (desktop ? '<div class="sj-ai-note">在被控电脑生成绑定信息，在另一台电脑粘贴添加。绑定后可操作远端工作台和 CLI，请仅授权可信电脑。</div>' : '') +
     (ready
-      ? '<div class="sj-ai-frame"><iframe src="http://127.0.0.1:3080/api/relay/panel" title="AI-HUB 配对与连接设置" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe></div>'
-      : '<div class="sj-none"><b>启动后在这里配对</b><span>AI-HUB 的二维码、设备和线路设置会直接显示在这里</span></div>');
-  bind(body, {}, {
+      ? `<div class="sj-ai-frame"><iframe src="${url}" title="${desktop ? 'AI-HUB 远程电脑' : 'AI-HUB 配对与连接设置'}" allow="clipboard-write" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe></div>`
+      : `<div class="sj-none"><b>启动后在这里配对</b><span>${desktop ? '两台电脑都需要启动 AI-HUB 宿主' : 'AI-HUB 的二维码、设备和线路设置会直接显示在这里'}</span></div>`);
+  bind(body, {aiPanel: panel => {
+    AI.panel = panel;
+    drawAiHub(st, g);
+    body.querySelector('.sj-seg[data-k=aiPanel] .on').focus();
+  }}, {
     toggle: async () => {
       if (AI.busy) return;
       AI.busy = true;
@@ -889,7 +898,7 @@ function drawAiHub(st, g) {
       AI.busy = false;
       if (g === gen) rAiHub();
     },
-    open: () => window.open('http://127.0.0.1:3080/api/relay/panel', '_blank', 'noopener'),
+    open: () => window.open(url, '_blank', 'noopener'),
     retry: () => rAiHub(),
   });
 }
@@ -897,7 +906,7 @@ async function rAiHub() {
   const g = gen;
   if (window.CWB_R && window.CWB_R.remote) {
     body.innerHTML = head('AI-HUB', 'AI-HUB 宿主管理只在本机工作台开放') +
-      '<div class="sj-none"><b>请在电脑上的工作台里打开这个页面</b><span>远程页面中的 127.0.0.1 会指向手机自身，因此不会加载面板或调用启停接口</span></div>';
+      '<div class="sj-none"><b>请在电脑上的工作台里打开这个页面</b><span>远程页面中的 127.0.0.1 会指向当前设备，因此不会加载面板或调用启停接口</span></div>';
     return;
   }
   body.innerHTML = head('AI-HUB', '使用现有 AI-HUB App 控制当前工作台') + '<div class="sj-empty">正在读取宿主状态…</div>';

@@ -143,6 +143,16 @@ try {
   await checkLayout(1280, 520, 300);
   await checkLayout(600, 480, 220);
   await checkLayout(1280, 860, 600);
+  await evaluate(`document.querySelector('[data-k=aiPanel] [data-v=desktop]').click(); true`);
+  await waitFor(`document.querySelector('.sj-ai-frame iframe').src.endsWith('/panel/remote')`);
+  let desktop = '';
+  for (let i = 0; i < 40 && !desktop.includes('添加远程电脑'); i++) { await sleep(250); desktop = await framePanelText(); }
+  if (!desktop.includes('生成本机绑定信息') || !desktop.includes('添加远程电脑')) throw new Error('未加载电脑绑定操作');
+  await checkLayout(1280, 860, 550);
+  await checkLayout(600, 480, 160);
+  await evaluate(`document.querySelector('[data-k=aiPanel] [data-v=phone]').click(); true`);
+  await waitFor(`document.querySelector('.sj-ai-frame iframe').src.endsWith('/relay/panel')`);
+  await checkLayout(1280, 860, 600);
   const screenshot = await send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync('/tmp/cwb-ai-hub-settings.png', Buffer.from(screenshot.data, 'base64'));
 

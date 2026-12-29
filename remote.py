@@ -24,6 +24,8 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
+import stat
 import subprocess
 import threading
 import time
@@ -413,10 +415,64 @@ def frame_guard(h, hdrs):
     h.end_headers = end_headers
 
 
+def start_desktop(handler):
+    """AI-HUB 已鉴权的电脑隧道专用入口。只接受本用户的 Unix 连接，不信任 TCP 请求头。"""
+    folder = os.path.join(NS['RUN_DIR'], 'desk-%d' % NS['PORT'])
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError('AI-HUB 远程电脑目录必须仅当前用户可访问')
+    path = os.path.join(folder, 'web.sock')
+    if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
+        os.unlink(path)  # 同端口 TCP 主服务已独占，清理上次退出留下的 socket
+
+    class DesktopHandler(handler):
+        def handle(self):
+            # 插件在接入加密字节流前写一次。身份在整条连接上固定，不能由 HTTP 覆盖。
+            self.connection.settimeout(10)
+            hello = re.fullmatch(rb'CWB1 ([0-9a-f]{16}) ([0-9a-f]{64})\n', self.rfile.readline(128))
+            if not hello:
+                return
+            self.desktop_id = 'ai-hub:' + hello[1].decode()
+            self.desktop_ticket = hello[2].decode()
+            self.connection.settimeout(None)
+            super().handle()
+
+    srv = socketserver.ThreadingUnixStreamServer(path, DesktopHandler)
+    srv.daemon_threads = True
+    os.chmod(path, 0o600)
+    threading.Thread(target=srv.serve_forever, daemon=True, name='ai-hub-desktop').start()
+    return srv
+
+
+def desktop(h, method):
+    u = urlparse(h.path)
+    path = u.path
+    frame_guard(h, SELFFRAME if method == 'GET' and path == '/file' else NOFRAME)
+    host = '127.0.0.1:%d' % NS['PORT']
+    if h.headers.get('Host') != host or proxied(h.headers) or h.headers.get('Transfer-Encoding'):
+        return deny(h, method, path, 403, '远程电脑请求来源不对')
+    # 兼容插件本地代理的启动握手。票据仅在已授权的隧道内有效，不是工作台主令牌。
+    cookie = 'cwb_desktop=' + h.desktop_ticket
+    if method == 'GET' and path == '/' and u.query == 'token=' + h.desktop_ticket:
+        return send(h, 200, b'', 'text/plain', [('Set-Cookie', cookie + '; Path=/; HttpOnly; SameSite=Strict')])
+    if h.headers.get('Cookie') != cookie:
+        return deny(h, method, path, 401, '请从 AI-HUB 远程电脑重新打开')
+    if method == 'POST' and (not path.startswith('/api/') or h.headers.get('Origin') != 'http://' + host):
+        return deny(h, method, path, 403, '请求来源不对')
+    if path == '/mcp' or path.startswith(('/mcp/', '/hook/')):
+        return deny(h, method, path, 403, '')
+    if method == 'GET' and path in PUBLIC:
+        return public(h, path)
+    return authorized(h, method, u, {'id': h.desktop_id, 'name': 'AI-HUB 远程电脑', 'desktop': True})
+
+
 def gate(h, method):
     """返回 True：已经回应（拒绝或远程专用的处理）；False：交给 server.py 原来的处理（本机请求，或已鉴权并改写过的远程请求）。"""
     CTX.dev = None
     h.__dict__.pop('end_headers', None)  # 同一条连接上的上一个请求如果是远程的，先去掉它加的那层；本机请求的响应不加任何头
+    if hasattr(h, 'desktop_id'):
+        return desktop(h, method)
     raw = h.headers.get('Host') or ''
     if raw.rsplit(':', 1)[0] in LOCAL:
         if proxied(h.headers):
@@ -471,11 +527,17 @@ def remote(h, method, raw):
     who = eff_login(login, ip)
     if dev.get('login') and who.lower() != str(dev['login']).lower():
         return deny(h, method, path, 403, '这台设备配对时用的 Tailscale 账号和现在的不一样，请在电脑上重新配对')
-    CTX.dev = dev
     touch(dev['id'], ip)
+    return authorized(h, method, u, dev)
+
+
+def authorized(h, method, u, dev):
+    # 两条线路共用同一份远程限制；电脑隧道的授权、撤销与断流由 AI-HUB 持有。
+    CTX.dev = dev
+    path = u.path
     if method == 'GET' and path == '/r/dl':
         return download(h, u)
-    if method == 'POST' and path == '/api/remote-forget':
+    if method == 'POST' and path == '/api/remote-forget' and not dev.get('desktop'):
         revoke(dev['id'], '这台设备自己取消了授权')
         h.close_connection = True
         return jsend(h, 200, {'ok': True}, [('Set-Cookie', '%s=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict' % COOKIE)])
@@ -492,7 +554,7 @@ def remote(h, method, raw):
     elif path in ('/events', '/img', '/file'):
         q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != 't'] + [('t', NS['TOKEN'])]
         h.path = path + '?' + urlencode(q)
-        if path == '/events':
+        if path == '/events' and not dev.get('desktop'):
             with LOCK:
                 socks = SSE.setdefault(dev['id'], set())
                 socks.difference_update([s for s in socks if s.fileno() == -1])  # 顺手清掉已经关掉的连接

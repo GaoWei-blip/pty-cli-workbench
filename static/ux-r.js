@@ -5,7 +5,9 @@
    - 本机（127.0.0.1 / localhost）打开时：只在设置里加“远程访问”页，其他一概不动。
    - 远程（ts.net）打开时：html 加 cwb-remote；会在电脑上打开程序、弹选择框的接口改成右栏预览、下载、手机自己打开或填路径；
      系统通知改成页面内提示；宽度 ≤ 640px 时左栏变抽屉、右栏全屏、输入框贴底（样式在 ux-r.css，全部限定在 html.cwb-remote 下）。 */
-const REMOTE = !/^(127\.0\.0\.1|localhost)$/i.test(location.hostname);
+// AI-HUB 的远端窗口也使用回环地址，由专用入口标记，权限始终由服务端判定。
+const DESKTOP = document.documentElement.dataset.cwbRemote === 'ai-hub';
+const REMOTE = DESKTOP || !/^(127\.0\.0\.1|localhost)$/i.test(location.hostname);
 const R = window.CWB_R = {remote: REMOTE};
 const de = document.documentElement;
 const realFetch = window.fetch.bind(window);
@@ -310,9 +312,11 @@ function settings(c) {
   function render() {
     const b = sj.body(), g = sj.gen();
     clearInterval(st.timer);
-    b.innerHTML = sj.head('远程访问', REMOTE ? '你正在通过 Tailscale 远程使用这台电脑上的工作台' : '用手机等设备，通过 Tailscale 控制这台电脑上的工作台') +
+    b.innerHTML = sj.head('远程访问', DESKTOP ? '你正在通过 AI-HUB 使用远程工作台' : REMOTE ? '你正在通过 Tailscale 远程使用这台电脑上的工作台' : '用手机等设备，通过 Tailscale 控制这台电脑上的工作台') +
       '<div class="rr-box"><div class="sj-empty">读取中…</div></div>';
-    if (REMOTE) drawRemote(g); else draw(g);
+    if (DESKTOP) {
+      box().innerHTML = '<p class="rr-note-p">请在本机的「设置 → AI-HUB → 远程电脑」中停止访问，或在被控电脑上撤销授权。Tailscale 访问独立管理。</p>';
+    } else if (REMOTE) drawRemote(g); else draw(g);
   }
 
   async function drawRemote(g) {

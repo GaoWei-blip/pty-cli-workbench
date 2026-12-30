@@ -36,6 +36,7 @@ This project incorporates or ports portions of the following open-source softwar
 
 ## 3. Vendored Frontend Libraries (`static/vendor/`)
 - **marked** (12.0.2) — MIT License
+- **Mermaid** (13.0.0) — MIT License (`static/vendor/mermaid/mermaid.min.js`, license text in `static/vendor/mermaid/LICENSE`)
 - **DOMPurify** (3.1.6) — Apache-2.0 / MPL-2.0
 - **highlight.js** — BSD-3-Clause
 - **qrcode-generator** (1.4.4) — MIT License

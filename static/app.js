@@ -237,6 +237,86 @@ function linkTextPaths(el) {
     if (last) { frag.append(s.slice(last)); n.replaceWith(frag); }
   }
 }
+let mermaidReady;
+async function renderMermaid(pre, code, hd) {
+  const img = new Image();
+  try {
+    if (!mermaidReady) mermaidReady = import('/static/vendor/mermaid/mermaid.min.js').then(() => {
+      window.mermaid.initialize({
+        startOnLoad: false, securityLevel: 'strict', maxEdges: 500,
+        flowchart: {minNodeWidth: 0, wrappingWidth: 160, nodeSpacing: 24, padding: 10},
+      });
+      return window.mermaid;
+    });
+    const mermaid = await mermaidReady;
+    if (!pre.isConnected) return;
+    // 每张图都是独立图片，不把回复生成的 SVG 插入页面 DOM。
+    const {svg, width} = await mermaid.render('diagram', code.textContent);
+    img.className = 'mermaid-img';
+    img.width = Math.ceil(width);
+    img.alt = 'Mermaid 图表';
+    img.src = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    await img.decode();
+  } catch {
+    hd.querySelector('.code-lang').textContent = 'mermaid · 无法预览';
+    return;
+  }
+  if (!pre.isConnected) return;
+  const stick = pre.closest('#feed') && nearBottom();
+  const toggle = document.createElement('button');
+  toggle.type = 'button'; toggle.className = 'cp'; toggle.textContent = '源码';
+  toggle.onclick = () => {
+    img.hidden = !img.hidden;
+    code.hidden = !img.hidden;
+    toggle.textContent = img.hidden ? '图表' : '源码';
+  };
+  hd.querySelector('.cp').before(toggle);
+  code.hidden = true;
+  pre.append(img);
+  if (stick) toBottom();
+}
+// 框线图按终端列宽排版。保留原文和换行，连续同类字符共用一个 span，避免逐字建 DOM。
+let gridSegmenter;
+function renderTextGrid(code) {
+  const text = code.textContent;
+  if (text.length > 20000 || !Intl.Segmenter || !text.includes('\n')) return false;
+  const border = /[┌└├┬┼┴╭╰╔╚╠┏┗┣][─━═]|\+[-=]{2,}\+/;
+  if (!border.test(text)) return false;
+  const lines = text.trimEnd().split('\n');
+  if (lines.filter(line => border.test(line) || /[│┃║]|\|.*\|/.test(line)).length < 2) return false;
+
+  gridSegmenter ||= new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+  const frag = document.createDocumentFragment();
+  let run = '', kind = '', cols = 0;
+  function flush() {
+    if (!run) return;
+    const span = document.createElement('span');
+    span.textContent = run;
+    span.style.width = cols + 'ch';
+    if (kind === 'wide') span.className = 'grid-wide';
+    frag.append(span);
+    run = ''; cols = 0;
+  }
+  for (const {segment: ch} of gridSegmenter.segment(text)) {
+    if (frag.childNodes.length >= 1200) return false;
+    if (ch === '\n' || ch === '\t') { flush(); frag.append(ch); continue; }
+    // 组合表情（如 👩‍💻）算一个字形；框线、箭头和普通标点仍按单列处理。
+    const next = /[\p{Emoji_Presentation}\ufe0f\u20e3]/u.test(ch) ? 'emoji' :
+      /[\p{Script=Han}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/u.test(ch) ? 'wide' : 'narrow';
+    if (kind !== next) flush();
+    kind = next;
+    run += ch;
+    cols += kind === 'narrow' ? 1 : 2;
+  }
+  flush();
+  code.classList.add('text-grid');
+  code.replaceChildren(frag);
+  return true;
+}
+function codeLanguage(code) {
+  const m = /(?:^|\s)language-([A-Za-z0-9_+#.-]+)/.exec(code.className || '');
+  return m ? m[1].toLowerCase() : '';
+}
 function enhance(el) {
   el.querySelectorAll('code').forEach(c => {
     if (c.closest('pre')) return;
@@ -248,12 +328,18 @@ function enhance(el) {
     const src = img.getAttribute('src') || '';
     if (src && !/^(https?:|data:|blob:|\/img\?|\/file\?)/i.test(src)) img.src = fileUrl(decodeURIComponent(src));
   });
-  if (window.hljs) el.querySelectorAll('pre code').forEach(c => { try { hljs.highlightElement(c); } catch {} });
+  // 在高亮器自动推断语言前识别无语言标记的图；流式预览不走 enhance。
+  el.querySelectorAll('pre code').forEach(c => {
+    const lang = codeLanguage(c);
+    if (lang === 'mermaid' || c.classList.contains('text-grid')) return;
+    if ((!lang || lang === 'text' || lang === 'plaintext') && c.closest('.md') && renderTextGrid(c)) return;
+    if (window.hljs) { try { hljs.highlightElement(c); } catch {} }
+  });
   el.querySelectorAll('pre').forEach(pre => {
     const code = pre.querySelector('code') || pre;
-    if (pre.closest('.md') && !pre.querySelector(':scope > .code-hd')) {
-      const m = /(?:^|\s)language-([A-Za-z0-9_+#.-]+)/.exec(code.className || '');
-      const lang = m ? m[1].toLowerCase() : '';
+    if (pre.closest('.md')) {
+      if (pre.querySelector(':scope > .code-hd')) return;
+      const lang = codeLanguage(code);
       const hd = document.createElement('div');
       hd.className = 'code-hd';
       const sp = document.createElement('span');
@@ -262,6 +348,7 @@ function enhance(el) {
       hd.append(sp, cpBtn(() => code.textContent));
       pre.classList.add('has-hd');
       pre.prepend(hd);
+      if (lang === 'mermaid') renderMermaid(pre, code, hd);
     } else {
       pre.appendChild(cpBtn(() => code.textContent));
     }

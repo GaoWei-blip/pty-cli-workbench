@@ -230,9 +230,6 @@ body:not(.turn-live) .it.tool.run:before,.it.tool.end:before{background:var(--tl
 .md pre{background:var(--box);border:1px solid var(--line);border-radius:var(--r-m);padding:11px 14px;font-size:12.5px;line-height:1.6}
 .md pre.has-hd{padding:0;overflow:hidden}
 .md pre.has-hd>code:not([hidden]){display:block;padding:11px 14px;overflow-x:auto}
-.md pre>code.text-grid,#feed .md pre>code.text-grid{white-space:pre;overflow-x:auto;letter-spacing:0;font-variant-ligatures:none;font-kerning:none;line-height:1.2}
-.text-grid>span{display:inline-block}
-.text-grid>.grid-wide{letter-spacing:calc(2ch - 1em);text-indent:calc(1ch - .5em)}
 .md pre .mermaid-img:not([hidden]){display:block;margin:auto;padding:12px;max-height:65vh;object-fit:contain;background:white}
 .md pre .code-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px 5px 14px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--fg) 3%,var(--box));font-family:var(--sans)}
 .md pre .code-lang{margin-right:auto;font:500 11px/18px var(--mono);letter-spacing:.03em;text-transform:lowercase;color:var(--dim);user-select:none}

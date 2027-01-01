@@ -275,44 +275,6 @@ async function renderMermaid(pre, code, hd) {
   pre.append(img);
   if (stick) toBottom();
 }
-// 框线图按终端列宽排版。保留原文和换行，连续同类字符共用一个 span，避免逐字建 DOM。
-let gridSegmenter;
-function renderTextGrid(code) {
-  const text = code.textContent;
-  if (text.length > 20000 || !Intl.Segmenter || !text.includes('\n')) return false;
-  const border = /[┌└├┬┼┴╭╰╔╚╠┏┗┣][─━═]|\+[-=]{2,}\+/;
-  if (!border.test(text)) return false;
-  const lines = text.trimEnd().split('\n');
-  if (lines.filter(line => border.test(line) || /[│┃║]|\|.*\|/.test(line)).length < 2) return false;
-
-  gridSegmenter ||= new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-  const frag = document.createDocumentFragment();
-  let run = '', kind = '', cols = 0;
-  function flush() {
-    if (!run) return;
-    const span = document.createElement('span');
-    span.textContent = run;
-    span.style.width = cols + 'ch';
-    if (kind === 'wide') span.className = 'grid-wide';
-    frag.append(span);
-    run = ''; cols = 0;
-  }
-  for (const {segment: ch} of gridSegmenter.segment(text)) {
-    if (frag.childNodes.length >= 1200) return false;
-    if (ch === '\n' || ch === '\t') { flush(); frag.append(ch); continue; }
-    // 组合表情（如 👩‍💻）算一个字形；框线、箭头和普通标点仍按单列处理。
-    const next = /[\p{Emoji_Presentation}\ufe0f\u20e3]/u.test(ch) ? 'emoji' :
-      /[\p{Script=Han}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/u.test(ch) ? 'wide' : 'narrow';
-    if (kind !== next) flush();
-    kind = next;
-    run += ch;
-    cols += kind === 'narrow' ? 1 : 2;
-  }
-  flush();
-  code.classList.add('text-grid');
-  code.replaceChildren(frag);
-  return true;
-}
 function codeLanguage(code) {
   const m = /(?:^|\s)language-([A-Za-z0-9_+#.-]+)/.exec(code.className || '');
   return m ? m[1].toLowerCase() : '';
@@ -328,12 +290,9 @@ function enhance(el) {
     const src = img.getAttribute('src') || '';
     if (src && !/^(https?:|data:|blob:|\/img\?|\/file\?)/i.test(src)) img.src = fileUrl(decodeURIComponent(src));
   });
-  // 在高亮器自动推断语言前识别无语言标记的图；流式预览不走 enhance。
-  el.querySelectorAll('pre code').forEach(c => {
-    const lang = codeLanguage(c);
-    if (lang === 'mermaid' || c.classList.contains('text-grid')) return;
-    if ((!lang || lang === 'text' || lang === 'plaintext') && c.closest('.md') && renderTextGrid(c)) return;
-    if (window.hljs) { try { hljs.highlightElement(c); } catch {} }
+  if (window.hljs) el.querySelectorAll('pre code').forEach(c => {
+    if (codeLanguage(c) === 'mermaid') return;
+    try { hljs.highlightElement(c); } catch {}
   });
   el.querySelectorAll('pre').forEach(pre => {
     const code = pre.querySelector('code') || pre;

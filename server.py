@@ -177,9 +177,9 @@ def build_settings(opts=None):
         # matcher 匹配的是 notification_type（实测），空闲提醒 idle_prompt 不要
         'Notification': [{'matcher': 'permission_prompt|elicitation_dialog', 'hooks': [h('notification', 10)]}],
         'SessionStart': [{'hooks': [h('session', 10)]}],
-        # 第十五轮 A2：旁问答案（SubagentStop）、添加文件夹确认、压缩开始与结束；只做观测，后台跑不拖 CLI
+        # 第十五轮 A2：旁问答案（SubagentStop）、压缩开始与结束；只做观测，后台跑不拖 CLI
+        # DirectoryAdded 不是本 CLI 版本的有效钩子事件（/doctor 报 Unknown 被忽略），已移除；添加文件夹由 api_add_dir 读屏确认
         'SubagentStop': [{'hooks': [dict(h('subagent', 10), **{'async': True})]}],
-        'DirectoryAdded': [{'hooks': [dict(h('dir', 10), **{'async': True})]}],
         'PreCompact': [{'hooks': [dict(h('compact-start', 10), **{'async': True})]}],
         'PostCompact': [{'hooks': [dict(h('compact-end', 10), **{'async': True})]}],
     }}
@@ -3282,7 +3282,6 @@ def api_add_dir(b):
     panel_begin(r, 'add-dir')
     err, ok, already = '', False, False
     try:
-        r.dir_ev = threading.Event()
         if not type_command(r, '/add-dir ' + path):
             err = '没能把命令交给 Claude'
         else:
@@ -3302,8 +3301,8 @@ def api_add_dir(b):
                 if not key or not press_if(r, key.encode(), lambda L: adddir_panel(L, path) and option_key(L, ADD_DIR_OPT) == key):
                     err = '面板里找不到“仅本次会话”这一项，已取消'  # 面板由下面 finish_panel 按 Esc 取消
                 else:
-                    ok = r.dir_ev.wait(6) or bool(screen_wait(r, lambda L: any('as a working directory' in l and squash(path) in squash(l)
-                                                                              for l in L), 1))
+                    ok = bool(screen_wait(r, lambda L: any('as a working directory' in l and squash(path) in squash(l)
+                                                           for l in L), 6))
                     if not ok:
                         err = '没有确认到文件夹已添加'
     except Exception as e:

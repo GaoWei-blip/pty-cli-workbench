@@ -342,7 +342,7 @@ def test_btw_judge_and_hooks():
     check(r.dirs == ['/tmp/cwb-a2-x'] and r.dir_ev.is_set() and r.analyzed >= 1, f'DirectoryAdded：记进 dirs（去重）并通知等待方：{r.dirs}')
     st = S.build_settings()
     hk = st['hooks']
-    check(all(hk[e][0]['hooks'][0].get('async') is True for e in ('SubagentStop', 'DirectoryAdded', 'PreCompact', 'PostCompact')),
+    check(all(hk[e][0]['hooks'][0].get('async') is True for e in ('SubagentStop', 'PreCompact', 'PostCompact')),
           '新钩子都是 async（后台跑，不拖 CLI）')
     check(all(e in hk and not hk[e][0]['hooks'][0].get('async') for e in ('PermissionRequest', 'UserPromptSubmit', 'Stop', 'StopFailure', 'Notification', 'SessionStart')),
           '原有钩子不变')
